@@ -1784,11 +1784,14 @@ export interface MasterPosisiConfig {
 
 export const LOCAL_MASTER_POSISI_KEY_PREFIX = 'ahrq_master_posisi_';
 
-export function getMasterPosisiConfigSync(rsName?: string): MasterPosisiConfig {
+export function getMasterPosisiConfigSync(rsName?: string, hospitalKey?: string): MasterPosisiConfig {
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   if (typeof window !== 'undefined') {
-    const candidates = [cleanRs, normRs, rsName || ''].filter(Boolean);
+    const candidates = Array.from(new Set([validKey, rawKey, cleanRs, normRs, rsName || ''].filter(Boolean)));
     for (const cand of candidates) {
       try {
         const stored = localStorage.getItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${cand}`);
@@ -1807,29 +1810,40 @@ export function getMasterPosisiConfigSync(rsName?: string): MasterPosisiConfig {
   return { positions: DEFAULT_STAFF_POSITIONS, customCategories: [] };
 }
 
-export async function getMasterPosisiConfig(rsName: string): Promise<MasterPosisiConfig> {
-  const localSync = getMasterPosisiConfigSync(rsName);
+export async function getMasterPosisiConfig(rsName: string, hospitalKey?: string): Promise<MasterPosisiConfig> {
+  const localSync = getMasterPosisiConfigSync(rsName, hospitalKey);
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   const supabase = getSupabaseClient();
-  if (!supabase || !rsName) {
+  if (!supabase || (!rsName && !validKey)) {
     return localSync;
   }
 
   try {
     const fetchPromise = (async (): Promise<MasterPosisiConfig | null> => {
       try {
-        const { data, error } = await supabase
+        const candidateIds: string[] = [];
+        if (validKey) candidateIds.push(`MASTER_POSISI_ID_${validKey}`);
+        if (rsName) candidateIds.push(`MASTER_POSISI_${rsName}`);
+
+        const { data: rows, error } = await supabase
           .from('ahrq_surveys')
-          .select('dimensi_scores')
-          .eq('id', `MASTER_POSISI_${rsName}`)
-          .single();
-          
-        if (!error && data && data.dimensi_scores) {
-          const scores = data.dimensi_scores as any;
-          const positions = Array.isArray(scores.positions) ? (scores.positions as PosisiStaff[]) : DEFAULT_STAFF_POSITIONS;
-          const customCategories = Array.isArray(scores.customCategories) ? (scores.customCategories as string[]) : [];
-          return { positions, customCategories };
+          .select('id, dimensi_scores')
+          .in('id', candidateIds);
+
+        if (!error && rows && rows.length > 0) {
+          const preferred =
+            (validKey ? rows.find((r: any) => r.id === `MASTER_POSISI_ID_${validKey}`) : null) ||
+            rows[0];
+          if (preferred && preferred.dimensi_scores) {
+            const scores = preferred.dimensi_scores as any;
+            const positions = Array.isArray(scores.positions) ? (scores.positions as PosisiStaff[]) : DEFAULT_STAFF_POSITIONS;
+            const customCategories = Array.isArray(scores.customCategories) ? (scores.customCategories as string[]) : [];
+            return { positions, customCategories };
+          }
         }
       } catch (e) {
         console.warn("Failed to get master posisi config from Supabase", e);
@@ -1841,7 +1855,8 @@ export async function getMasterPosisiConfig(rsName: string): Promise<MasterPosis
     const result = await Promise.race([fetchPromise, timeoutPromise]);
     if (result && typeof window !== 'undefined') {
       try {
-        localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${cleanRs}`, JSON.stringify(result));
+        if (validKey) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${validKey}`, JSON.stringify(result));
+        if (cleanRs) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${cleanRs}`, JSON.stringify(result));
         if (normRs) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${normRs}`, JSON.stringify(result));
       } catch {}
       return result;
@@ -1853,12 +1868,15 @@ export async function getMasterPosisiConfig(rsName: string): Promise<MasterPosis
   return localSync;
 }
 
-export async function getMasterPosisi(rsName: string): Promise<PosisiStaff[]> {
-  const config = await getMasterPosisiConfig(rsName);
+export async function getMasterPosisi(rsName: string, hospitalKey?: string): Promise<PosisiStaff[]> {
+  const config = await getMasterPosisiConfig(rsName, hospitalKey);
   return config.positions;
 }
 
-export async function saveMasterPosisi(rsName: string, positions: PosisiStaff[], customCategories?: string[]): Promise<void> {
+export async function saveMasterPosisi(rsName: string, positions: PosisiStaff[], customCategories?: string[], hospitalKey?: string): Promise<void> {
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   const payload = {
@@ -1866,24 +1884,32 @@ export async function saveMasterPosisi(rsName: string, positions: PosisiStaff[],
     customCategories: customCategories || []
   };
 
-  // 1. Immediately cache to localStorage
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${cleanRs}`, JSON.stringify(payload));
+      if (validKey) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${validKey}`, JSON.stringify(payload));
+      if (cleanRs) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${cleanRs}`, JSON.stringify(payload));
       if (normRs) localStorage.setItem(`${LOCAL_MASTER_POSISI_KEY_PREFIX}${normRs}`, JSON.stringify(payload));
     } catch {}
   }
 
-  // 2. Save to Supabase with safety timeout
   const supabase = getSupabaseClient();
-  if (supabase && rsName) {
+  if (supabase && (rsName || validKey)) {
     try {
       const saveTask = (async () => {
         try {
-          const { data: existing } = await supabase.from('ahrq_surveys').select('id, dimensi_scores').eq('id', `MASTER_POSISI_${rsName}`).single();
+          const targetIds: string[] = [];
+          if (validKey) targetIds.push(`MASTER_POSISI_ID_${validKey}`);
+          if (rsName) targetIds.push(`MASTER_POSISI_${rsName}`);
+
+          const { data: existingRows } = await supabase
+            .from('ahrq_surveys')
+            .select('id, dimensi_scores')
+            .in('id', targetIds);
+
+          const existingFirst = existingRows && existingRows.length > 0 ? existingRows[0] : null;
           let finalCats = customCategories;
-          if (!finalCats && existing && existing.dimensi_scores && Array.isArray((existing.dimensi_scores as any).customCategories)) {
-            finalCats = (existing.dimensi_scores as any).customCategories;
+          if (!finalCats && existingFirst && existingFirst.dimensi_scores && Array.isArray((existingFirst.dimensi_scores as any).customCategories)) {
+            finalCats = (existingFirst.dimensi_scores as any).customCategories;
           }
 
           const finalPayload = {
@@ -1891,43 +1917,127 @@ export async function saveMasterPosisi(rsName: string, positions: PosisiStaff[],
             customCategories: finalCats || []
           };
 
-          if (existing) {
-            await supabase.from('ahrq_surveys').update({ dimensi_scores: finalPayload }).eq('id', `MASTER_POSISI_${rsName}`);
-          } else {
-            await supabase.from('ahrq_surveys').insert([{
-              id: `MASTER_POSISI_${rsName}`,
+          const nowIso = new Date().toISOString();
+          for (const rowId of targetIds) {
+            await supabase.from('ahrq_surveys').upsert({
+              id: rowId,
               nama_rs: '_MASTER_CONFIG_',
-              unit_kerja: rsName,
+              unit_kerja: rsName || validKey,
               jumlah_responden: 0,
-              tanggal_input: new Date().toISOString(),
+              tanggal_input: nowIso,
               dimensi_scores: finalPayload
-            }]);
+            });
           }
         } catch (e) {
           console.warn("Failed to save master posisi to Supabase", e);
         }
       })();
 
-      const timeoutPromise = new Promise<void>((r) => setTimeout(r, 2000));
+      const timeoutPromise = new Promise<void>((r) => setTimeout(r, 2500));
       await Promise.race([saveTask, timeoutPromise]);
     } catch {}
   }
 }
 
-export async function updateSurveyUnitName(rsName: string, oldName: string, newName: string): Promise<void> {
+export async function updateSurveyPosisiName(rsName: string, oldName: string, newName: string, hospitalKey?: string): Promise<void> {
+  if (!oldName || !newName || oldName === newName) return;
   const supabase = getSupabaseClient();
-  if (supabase) {
-    try {
+  if (!supabase) return;
+
+  try {
+    invalidateSurveysCache();
+    const surveys = await getSurveys(hospitalKey || rsName);
+    const matching = surveys.filter(s => {
+      if (!isSurveyResponse(s)) return false;
+      if (!isHospitalMatch(s, hospitalKey, hospitalKey, rsName)) return false;
+      const raw = (s.dimensiScores as any)?._rawAnswers;
+      const posInRaw = raw?.posisiStaf || raw?.posisi;
+      const posInScores = (s.dimensiScores as any)?.posisiStaf || (s.dimensiScores as any)?.posisi;
+      return posInRaw === oldName || posInScores === oldName;
+    });
+
+    const BATCH_SIZE = 20;
+    for (let i = 0; i < matching.length; i += BATCH_SIZE) {
+      const batch = matching.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (s) => {
+          const updatedScores: any = { ...(s.dimensiScores || {}) };
+          if (updatedScores._rawAnswers && typeof updatedScores._rawAnswers === 'object') {
+            updatedScores._rawAnswers = {
+              ...updatedScores._rawAnswers,
+              ...(updatedScores._rawAnswers.posisiStaf === oldName ? { posisiStaf: newName } : {}),
+              ...(updatedScores._rawAnswers.posisi === oldName ? { posisi: newName } : {}),
+            };
+          }
+          if (updatedScores.posisiStaf === oldName) updatedScores.posisiStaf = newName;
+          if (updatedScores.posisi === oldName) updatedScores.posisi = newName;
+
+          await supabase
+            .from('ahrq_surveys')
+            .update({ dimensi_scores: updatedScores })
+            .eq('id', s.id);
+        })
+      );
+    }
+
+    invalidateSurveysCache();
+    triggerGdriveRealtimeSync();
+  } catch (e) {
+    console.error("Failed to update survey posisi names", e);
+  }
+}
+
+export async function updateSurveyUnitName(rsName: string, oldName: string, newName: string, hospitalKey?: string): Promise<void> {
+  if (!oldName || !newName || oldName === newName) return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  try {
+    invalidateSurveysCache();
+    const surveys = await getSurveys(hospitalKey || rsName);
+    const matching = surveys.filter(s => {
+      if (!isSurveyResponse(s)) return false;
+      if (!isHospitalMatch(s, hospitalKey, hospitalKey, rsName)) return false;
+      const raw = (s.dimensiScores as any)?._rawAnswers;
+      return s.unitKerja === oldName || raw?.unitKerja === oldName || raw?.unit === oldName;
+    });
+
+    if (matching.length > 0) {
+      const BATCH_SIZE = 20;
+      for (let i = 0; i < matching.length; i += BATCH_SIZE) {
+        const batch = matching.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (s) => {
+            const updatedScores: any = { ...(s.dimensiScores || {}) };
+            if (updatedScores._rawAnswers && typeof updatedScores._rawAnswers === 'object') {
+              updatedScores._rawAnswers = {
+                ...updatedScores._rawAnswers,
+                ...(updatedScores._rawAnswers.unitKerja === oldName || s.unitKerja === oldName ? { unitKerja: newName } : {}),
+                ...(updatedScores._rawAnswers.unit === oldName ? { unit: newName } : {}),
+              };
+            }
+            await supabase
+              .from('ahrq_surveys')
+              .update({
+                unit_kerja: newName,
+                dimensi_scores: updatedScores
+              })
+              .eq('id', s.id);
+          })
+        );
+      }
+    } else if (rsName) {
       await supabase
         .from('ahrq_surveys')
         .update({ unit_kerja: newName })
         .eq('nama_rs', rsName)
         .eq('unit_kerja', oldName);
-
-      invalidateSurveysCache();
-    } catch (e) {
-      console.error("Failed to update survey unit names", e);
     }
+
+    invalidateSurveysCache();
+    triggerGdriveRealtimeSync();
+  } catch (e) {
+    console.error("Failed to update survey unit names", e);
   }
 }
 
@@ -2041,11 +2151,14 @@ export interface MasterUnitConfig {
 
 export const LOCAL_MASTER_UNIT_KEY_PREFIX = 'ahrq_master_unit_';
 
-export function getMasterUnitConfigSync(rsName?: string): MasterUnitConfig {
+export function getMasterUnitConfigSync(rsName?: string, hospitalKey?: string): MasterUnitConfig {
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   if (typeof window !== 'undefined') {
-    const candidates = [cleanRs, normRs, rsName || ''].filter(Boolean);
+    const candidates = Array.from(new Set([validKey, rawKey, cleanRs, normRs, rsName || ''].filter(Boolean)));
     for (const cand of candidates) {
       try {
         const stored = localStorage.getItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${cand}`);
@@ -2064,29 +2177,40 @@ export function getMasterUnitConfigSync(rsName?: string): MasterUnitConfig {
   return { units: DEFAULT_UNIT_KERJA, customCategories: [] };
 }
 
-export async function getMasterUnitConfig(rsName: string): Promise<MasterUnitConfig> {
-  const localSync = getMasterUnitConfigSync(rsName);
+export async function getMasterUnitConfig(rsName: string, hospitalKey?: string): Promise<MasterUnitConfig> {
+  const localSync = getMasterUnitConfigSync(rsName, hospitalKey);
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   const supabase = getSupabaseClient();
-  if (!supabase || !rsName) {
+  if (!supabase || (!rsName && !validKey)) {
     return localSync;
   }
 
   try {
     const fetchPromise = (async (): Promise<MasterUnitConfig | null> => {
       try {
-        const { data, error } = await supabase
+        const candidateIds: string[] = [];
+        if (validKey) candidateIds.push(`MASTER_UNIT_ID_${validKey}`);
+        if (rsName) candidateIds.push(`MASTER_UNIT_${rsName}`);
+
+        const { data: rows, error } = await supabase
           .from('ahrq_surveys')
-          .select('dimensi_scores')
-          .eq('id', `MASTER_UNIT_${rsName}`)
-          .single();
-          
-        if (!error && data && data.dimensi_scores) {
-          const scores = data.dimensi_scores as any;
-          const units = Array.isArray(scores.units) ? (scores.units as UnitKerja[]) : DEFAULT_UNIT_KERJA;
-          const customCategories = Array.isArray(scores.customCategories) ? (scores.customCategories as string[]) : [];
-          return { units, customCategories };
+          .select('id, dimensi_scores')
+          .in('id', candidateIds);
+
+        if (!error && rows && rows.length > 0) {
+          const preferred =
+            (validKey ? rows.find((r: any) => r.id === `MASTER_UNIT_ID_${validKey}`) : null) ||
+            rows[0];
+          if (preferred && preferred.dimensi_scores) {
+            const scores = preferred.dimensi_scores as any;
+            const units = Array.isArray(scores.units) ? (scores.units as UnitKerja[]) : DEFAULT_UNIT_KERJA;
+            const customCategories = Array.isArray(scores.customCategories) ? (scores.customCategories as string[]) : [];
+            return { units, customCategories };
+          }
         }
       } catch (e) {
         console.warn("Failed to get master unit config from Supabase", e);
@@ -2098,7 +2222,8 @@ export async function getMasterUnitConfig(rsName: string): Promise<MasterUnitCon
     const result = await Promise.race([fetchPromise, timeoutPromise]);
     if (result && typeof window !== 'undefined') {
       try {
-        localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${cleanRs}`, JSON.stringify(result));
+        if (validKey) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${validKey}`, JSON.stringify(result));
+        if (cleanRs) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${cleanRs}`, JSON.stringify(result));
         if (normRs) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${normRs}`, JSON.stringify(result));
       } catch {}
       return result;
@@ -2110,12 +2235,15 @@ export async function getMasterUnitConfig(rsName: string): Promise<MasterUnitCon
   return localSync;
 }
 
-export async function getMasterUnit(rsName: string): Promise<UnitKerja[]> {
-  const config = await getMasterUnitConfig(rsName);
+export async function getMasterUnit(rsName: string, hospitalKey?: string): Promise<UnitKerja[]> {
+  const config = await getMasterUnitConfig(rsName, hospitalKey);
   return config.units;
 }
 
-export async function saveMasterUnit(rsName: string, units: UnitKerja[], customCategories?: string[]): Promise<void> {
+export async function saveMasterUnit(rsName: string, units: UnitKerja[], customCategories?: string[], hospitalKey?: string): Promise<void> {
+  const rawKey = (hospitalKey || '').trim();
+  const cleanKey = rawKey.toLowerCase();
+  const validKey = cleanKey && !['all', 'default', 'admin', 'global'].includes(cleanKey) ? cleanKey : '';
   const cleanRs = (rsName || '').toLowerCase().trim();
   const normRs = normalizeHospitalKey(rsName);
   const payload = {
@@ -2123,24 +2251,32 @@ export async function saveMasterUnit(rsName: string, units: UnitKerja[], customC
     customCategories: customCategories || []
   };
 
-  // 1. Immediately cache to localStorage
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${cleanRs}`, JSON.stringify(payload));
+      if (validKey) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${validKey}`, JSON.stringify(payload));
+      if (cleanRs) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${cleanRs}`, JSON.stringify(payload));
       if (normRs) localStorage.setItem(`${LOCAL_MASTER_UNIT_KEY_PREFIX}${normRs}`, JSON.stringify(payload));
     } catch {}
   }
 
-  // 2. Save to Supabase with safety timeout
   const supabase = getSupabaseClient();
-  if (supabase && rsName) {
+  if (supabase && (rsName || validKey)) {
     try {
       const saveTask = (async () => {
         try {
-          const { data: existing } = await supabase.from('ahrq_surveys').select('id, dimensi_scores').eq('id', `MASTER_UNIT_${rsName}`).single();
+          const targetIds: string[] = [];
+          if (validKey) targetIds.push(`MASTER_UNIT_ID_${validKey}`);
+          if (rsName) targetIds.push(`MASTER_UNIT_${rsName}`);
+
+          const { data: existingRows } = await supabase
+            .from('ahrq_surveys')
+            .select('id, dimensi_scores')
+            .in('id', targetIds);
+
+          const existingFirst = existingRows && existingRows.length > 0 ? existingRows[0] : null;
           let finalCats = customCategories;
-          if (!finalCats && existing && existing.dimensi_scores && Array.isArray((existing.dimensi_scores as any).customCategories)) {
-            finalCats = (existing.dimensi_scores as any).customCategories;
+          if (!finalCats && existingFirst && existingFirst.dimensi_scores && Array.isArray((existingFirst.dimensi_scores as any).customCategories)) {
+            finalCats = (existingFirst.dimensi_scores as any).customCategories;
           }
 
           const finalPayload = {
@@ -2148,24 +2284,23 @@ export async function saveMasterUnit(rsName: string, units: UnitKerja[], customC
             customCategories: finalCats || []
           };
 
-          if (existing) {
-            await supabase.from('ahrq_surveys').update({ dimensi_scores: finalPayload }).eq('id', `MASTER_UNIT_${rsName}`);
-          } else {
-            await supabase.from('ahrq_surveys').insert([{
-              id: `MASTER_UNIT_${rsName}`,
+          const nowIso = new Date().toISOString();
+          for (const rowId of targetIds) {
+            await supabase.from('ahrq_surveys').upsert({
+              id: rowId,
               nama_rs: '_MASTER_CONFIG_',
-              unit_kerja: rsName,
+              unit_kerja: rsName || validKey,
               jumlah_responden: 0,
-              tanggal_input: new Date().toISOString(),
+              tanggal_input: nowIso,
               dimensi_scores: finalPayload
-            }]);
+            });
           }
         } catch (e) {
           console.warn("Failed to save master unit to Supabase", e);
         }
       })();
 
-      const timeoutPromise = new Promise<void>((r) => setTimeout(r, 2000));
+      const timeoutPromise = new Promise<void>((r) => setTimeout(r, 2500));
       await Promise.race([saveTask, timeoutPromise]);
     } catch {}
   }
@@ -2770,48 +2905,104 @@ export async function getPengesahanConfig(hospitalIdOrUsername?: string, current
 
   const remotePromise = (async (): Promise<PengesahanConfig | null> => {
     try {
-      // 1. Check ahrq_surveys where unit_kerja = 'PENGESAHAN_CONFIG'
-      const { data: rows, error: sErr } = await supabase
-        .from('ahrq_surveys')
-        .select('id, nama_rs, dimensi_scores')
-        .eq('unit_kerja', 'PENGESAHAN_CONFIG')
-        .limit(50);
+      // Resolve known account identifiers from cache so we query exact primary keys (no .limit(50) truncation!)
+      const rawId = (hospitalIdOrUsername || '').trim();
+      const cachedAccounts = getCachedAccountsSync() || [];
+      const matchedAcc = cachedAccounts.find((a: any) => {
+        if (!a) return false;
+        const aId = (a.id || '').toLowerCase();
+        const aUser = (a.username || '').toLowerCase();
+        const aRs = (a.namaRs || '').toLowerCase();
+        const aNorm = normalizeHospitalKey(a.namaRs);
+        return (
+          (identifier && (aId === identifier || aUser === identifier)) ||
+          (cleanRs && (aRs === cleanRs || (normTarget && aNorm === normTarget)))
+        );
+      });
 
-      if (!sErr && rows && rows.length > 0) {
-        const matchedRow = rows.find((r: any) => {
-          if (!r) return false;
-          const rId = (r.id || '').toLowerCase();
-          const rNama = (r.nama_rs || '').toLowerCase();
-          const rNorm = normalizeHospitalKey(r.nama_rs);
-          return (
-            rId === `pengesahan_${identifier}` ||
-            (normTarget && rId === `pengesahan_${normTarget}`) ||
-            (normTarget && rNorm && rNorm === normTarget) ||
-            (cleanRs && rNama === cleanRs)
-          );
-        });
+      const candidateKeyParts = Array.from(
+        new Set(
+          [
+            matchedAcc?.id ? String(matchedAcc.id).trim().toLowerCase() : '',
+            matchedAcc?.username ? String(matchedAcc.username).trim().toLowerCase() : '',
+            identifier,
+            rawId,
+            normTarget
+          ].filter(k => Boolean(k) && !['default', 'global', 'all'].includes(k.toLowerCase()))
+        )
+      );
+      const candidateRowIds = candidateKeyParts.map(k => `PENGESAHAN_${k}`);
 
-        if (matchedRow && (matchedRow.dimensi_scores as any)?.pengesahan) {
-          return (matchedRow.dimensi_scores as any).pengesahan;
+      // 1. Direct indexed primary-key lookup in ahrq_surveys (scales to unlimited hospitals without .limit(50))
+      if (candidateRowIds.length > 0) {
+        const { data: directRows, error: dErr } = await supabase
+          .from('ahrq_surveys')
+          .select('id, nama_rs, dimensi_scores')
+          .in('id', candidateRowIds);
+
+        if (!dErr && directRows && directRows.length > 0) {
+          for (const cid of candidateRowIds) {
+            const hit = directRows.find((r: any) => (r.id || '').toLowerCase() === cid.toLowerCase());
+            if (hit && (hit.dimensi_scores as any)?.pengesahan) {
+              return (hit.dimensi_scores as any).pengesahan;
+            }
+          }
         }
       }
 
-      // 2. Fallback check hospital_accounts if column exists
-      try {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(hospitalIdOrUsername || '');
-        let query = supabase.from('hospital_accounts').select('id, username, nama_rs, pengesahan_config');
-        if (isUuid) {
-          query = query.eq('id', hospitalIdOrUsername);
-        } else if (hospitalIdOrUsername && hospitalIdOrUsername !== 'global') {
-          query = query.ilike('username', hospitalIdOrUsername);
-        } else if (currentNamaRs) {
-          query = query.ilike('nama_rs', currentNamaRs);
+      // 1b. Secondary targeted name query if exact ID lookup missed (still scoped strictly to this RS)
+      if (cleanRs) {
+        const { data: nameRows, error: nErr } = await supabase
+          .from('ahrq_surveys')
+          .select('id, nama_rs, dimensi_scores')
+          .eq('unit_kerja', 'PENGESAHAN_CONFIG')
+          .ilike('nama_rs', cleanRs)
+          .limit(5);
+
+        if (!nErr && nameRows && nameRows.length > 0) {
+          const hit = nameRows.find((r: any) => (r.dimensi_scores as any)?.pengesahan);
+          if (hit) {
+            return (hit.dimensi_scores as any).pengesahan;
+          }
         }
-        const { data: accData } = await query.limit(1);
-        if (accData && accData.length > 0 && accData[0].pengesahan_config) {
-          const parsed = typeof accData[0].pengesahan_config === 'string'
-            ? JSON.parse(accData[0].pengesahan_config)
-            : accData[0].pengesahan_config;
+      }
+
+      // 2. Fallback check hospital_accounts (supports both text IDs like 'rs_...' and UUIDs without fragile regex)
+      try {
+        let accRow: any = null;
+        if (rawId && !['default', 'global', 'all'].includes(identifier)) {
+          try {
+            const { data: byId } = await supabase
+              .from('hospital_accounts')
+              .select('id, username, nama_rs, pengesahan_config')
+              .eq('id', rawId)
+              .limit(1);
+            if (byId && byId.length > 0) accRow = byId[0];
+          } catch {}
+
+          if (!accRow) {
+            const { data: byUser } = await supabase
+              .from('hospital_accounts')
+              .select('id, username, nama_rs, pengesahan_config')
+              .ilike('username', rawId)
+              .limit(1);
+            if (byUser && byUser.length > 0) accRow = byUser[0];
+          }
+        }
+
+        if (!accRow && currentNamaRs) {
+          const { data: byName } = await supabase
+            .from('hospital_accounts')
+            .select('id, username, nama_rs, pengesahan_config')
+            .ilike('nama_rs', currentNamaRs)
+            .limit(1);
+          if (byName && byName.length > 0) accRow = byName[0];
+        }
+
+        if (accRow && accRow.pengesahan_config) {
+          const parsed = typeof accRow.pengesahan_config === 'string'
+            ? JSON.parse(accRow.pengesahan_config)
+            : accRow.pengesahan_config;
           if (parsed) return parsed;
         }
       } catch {}
@@ -2932,22 +3123,22 @@ export async function savePengesahanConfig(hospitalIdOrUsername: string, config:
   const supabase = getSupabaseClient();
   if (supabase && cleanId && cleanId !== 'default') {
     const savePromise = (async () => {
-      // A) Primary: Upsert to ahrq_surveys fallback table (guaranteed schema stability)
+      // A) Primary: Upsert to ahrq_surveys fallback table under immutable ID, username, and normalized key
       try {
-        const rowId = `PENGESAHAN_${cleanId}`;
-        await supabase.from('ahrq_surveys').upsert({
-          id: rowId,
-          nama_rs: config.namaRs || currentNamaRs || '_CONFIG_',
-          unit_kerja: 'PENGESAHAN_CONFIG',
-          jumlah_responden: 0,
-          tanggal_input: nowIso.split('T')[0],
-          created_at: nowIso,
-          dimensi_scores: { pengesahan: config }
-        });
+        const upsertRowIds = Array.from(
+          new Set(
+            [
+              matchedAcc?.id ? `PENGESAHAN_${String(matchedAcc.id).trim().toLowerCase()}` : '',
+              matchedAcc?.username ? `PENGESAHAN_${String(matchedAcc.username).trim().toLowerCase()}` : '',
+              `PENGESAHAN_${cleanId}`,
+              normKey ? `PENGESAHAN_${normKey}` : ''
+            ].filter(Boolean)
+          )
+        );
 
-        if (normKey && `PENGESAHAN_${normKey}` !== rowId) {
+        for (const rId of upsertRowIds) {
           await supabase.from('ahrq_surveys').upsert({
-            id: `PENGESAHAN_${normKey}`,
+            id: rId,
             nama_rs: config.namaRs || currentNamaRs || '_CONFIG_',
             unit_kerja: 'PENGESAHAN_CONFIG',
             jumlah_responden: 0,
@@ -2960,20 +3151,40 @@ export async function savePengesahanConfig(hospitalIdOrUsername: string, config:
         console.warn("ahrq_surveys pengesahan upsert error:", errSurveys);
       }
 
-      // B) Secondary: Update hospital_accounts if column exists
+      // B) Secondary: Update hospital_accounts safely (works for text IDs like 'rs_...', UUIDs, and usernames)
       try {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
-        let updateQuery = supabase.from('hospital_accounts').update({
+        const updatePayload = {
           pengesahan_config: config,
           updated_at: nowIso
-        });
+        };
+        const targetAccId = matchedAcc?.id || rawId;
+        let updated = false;
 
-        if (isUuid) {
-          await updateQuery.eq('id', rawId);
-        } else if (cleanId && cleanId !== 'default' && cleanId !== 'global') {
-          await updateQuery.ilike('username', rawId);
-        } else if (config.namaRs) {
-          await updateQuery.ilike('nama_rs', config.namaRs);
+        if (targetAccId && !['default', 'global', 'all'].includes(String(targetAccId).toLowerCase())) {
+          try {
+            const { data: resById, error: errById } = await supabase
+              .from('hospital_accounts')
+              .update(updatePayload)
+              .eq('id', targetAccId)
+              .select('id');
+            if (!errById && resById && resById.length > 0) updated = true;
+          } catch {}
+        }
+
+        if (!updated && cleanId && !['default', 'global', 'all'].includes(cleanId)) {
+          const { data: resByUser, error: errByUser } = await supabase
+            .from('hospital_accounts')
+            .update(updatePayload)
+            .ilike('username', rawId)
+            .select('id');
+          if (!errByUser && resByUser && resByUser.length > 0) updated = true;
+        }
+
+        if (!updated && (currentNamaRs || config.namaRs)) {
+          await supabase
+            .from('hospital_accounts')
+            .update(updatePayload)
+            .ilike('nama_rs', currentNamaRs || config.namaRs);
         }
       } catch (errAcc) {
         // Safe to ignore if column does not exist

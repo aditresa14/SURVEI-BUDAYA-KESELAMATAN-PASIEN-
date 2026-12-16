@@ -2492,11 +2492,11 @@ CREATE POLICY "Menghapus Publik Logo" ON storage.objects FOR DELETE USING (bucke
       )}
 
       {activeSettingsSection === 'posisi' && (
-        <MasterPosisiTab rsName={namaRs} surveys={surveys} />
+        <MasterPosisiTab rsName={namaRs} hospitalKey={hospitalId || identifier} surveys={surveys} />
       )}
 
       {activeSettingsSection === 'unit' && (
-        <MasterUnitTab rsName={namaRs} surveys={surveys} />
+        <MasterUnitTab rsName={namaRs} hospitalKey={hospitalId || identifier} surveys={surveys} />
       )}
 
       {activeSettingsSection === 'pengesahan' && (

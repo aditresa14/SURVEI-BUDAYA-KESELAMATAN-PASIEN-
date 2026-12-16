@@ -685,10 +685,11 @@ export default function InputDataTab({ currentRsName, identifier, hospitalId, is
 
   useEffect(() => {
     async function loadMasterData() {
-      if (currentRsName) {
+      if (currentRsName || hospitalId || identifier) {
+        const masterKey = hospitalId || identifier;
         const [posData, unitData] = await Promise.all([
-          getMasterPosisi(currentRsName),
-          getMasterUnit(currentRsName)
+          getMasterPosisi(currentRsName, masterKey),
+          getMasterUnit(currentRsName, masterKey)
         ]);
         setPosisiMaster(posData);
         setUnitMaster(unitData);
@@ -707,7 +708,7 @@ export default function InputDataTab({ currentRsName, identifier, hospitalId, is
         window.removeEventListener('master_data_updated', handleMasterUpdate);
       }
     };
-  }, [currentRsName]);
+  }, [currentRsName, hospitalId, identifier]);
   
   // Custom Select Modals
   const [isPosisiModalOpen, setIsPosisiModalOpen] = useState(false);
@@ -1310,13 +1311,17 @@ export default function InputDataTab({ currentRsName, identifier, hospitalId, is
     setIsSubmitting(true);
     // Simulate real cloud sync with Supabase / local
     const finalScores = computeScores();
-    const finalPosisi = posisiStaf === 'Lainnya' && customPosisiStaf ? customPosisiStaf : posisiStaf;
-    const finalUnit = unitKerja === 'Lainnya' && customUnitKerja ? customUnitKerja : unitKerja;
-    
+    const finalPosisi = posisiStaf === 'Lainnya' && customPosisiStaf.trim() ? customPosisiStaf.trim() : posisiStaf;
+    const finalUnit = unitKerja === 'Lainnya' && customUnitKerja.trim() ? customUnitKerja.trim() : unitKerja;
+    const resolvedUnitName = finalUnit || 'Instansi Umum';
+    const uniqueSuffix = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : Math.random().toString(36).slice(2, 12);
+
     const finalSurvey: SurveyData = {
-      id: 'srv_' + Date.now(),
+      id: `srv_${Date.now()}_${uniqueSuffix}`,
       namaRs: currentRsName,
-      unitKerja: finalUnit || 'Instansi Umum',
+      unitKerja: resolvedUnitName,
       jumlahResponden: 1,
       tanggalInput: new Date(tanggalPengisian).toLocaleDateString('id-ID', { year: 'numeric', month: 'long', day: 'numeric' }),
       komentar: komentar ? komentar.trim() : '',
@@ -1333,7 +1338,7 @@ export default function InputDataTab({ currentRsName, identifier, hospitalId, is
           ansG,
           komentar: komentar ? komentar.trim() : '',
           posisiStaf: finalPosisi,
-          unitKerja,
+          unitKerja: resolvedUnitName,
           namaRs: currentRsName,
           tanggalInput: new Date(tanggalPengisian).toISOString(),
           tanggal_input: tanggalPengisian,

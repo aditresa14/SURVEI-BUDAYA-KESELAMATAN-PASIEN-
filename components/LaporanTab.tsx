@@ -204,6 +204,8 @@ interface LaporanTabProps {
   accounts?: any[];
   requests?: any[];
   activeLogo?: any;
+  selectedYear?: string;
+  onYearChange?: (year: string) => void;
 }
 
 export default function LaporanTab({
@@ -214,12 +216,26 @@ export default function LaporanTab({
   namaRs = 'Rumah Sakit',
   accounts = [],
   requests = [],
-  activeLogo = null
+  activeLogo = null,
+  selectedYear: externalSelectedYear,
+  onYearChange
 }: LaporanTabProps) {
   const printRef = useRef<HTMLDivElement>(null);
-  
-  // State Filters
-  const [selectedYear, setSelectedYear] = useState<string>('Semua Tahun');
+
+  // State Filters (synchronized with Dashboard header year filter)
+  const [selectedYear, setSelectedYearState] = useState<string>(externalSelectedYear || 'Semua Tahun');
+  const setSelectedYear = useCallback((nextYear: string) => {
+    setSelectedYearState(nextYear);
+    onYearChange?.(nextYear);
+  }, [onYearChange]);
+
+  React.useEffect(() => {
+    if (externalSelectedYear && externalSelectedYear !== selectedYear) {
+      setSelectedYearState(externalSelectedYear);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalSelectedYear]);
+
   const tahunSurvei = selectedYear === 'Semua Tahun' ? 'Semua Tahun' : selectedYear;
   
   const [selectedComparisonYear, setSelectedComparisonYear] = useState<string>(() => {
@@ -263,7 +279,7 @@ export default function LaporanTab({
     }
   }, [selectedBenchmarkId]);
   const [pengesahanConfig, setPengesahanConfig] = useState<PengesahanConfig>(() =>
-    getPengesahanConfigSync(identifier || hospitalId || namaRs, namaRs)
+    getPengesahanConfigSync(hospitalId || identifier || namaRs, namaRs)
   );
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -274,7 +290,7 @@ export default function LaporanTab({
   React.useEffect(() => {
     let isMounted = true;
     // 1. Immediate sync update
-    const localCfg = getPengesahanConfigSync(identifier || hospitalId || namaRs, namaRs);
+    const localCfg = getPengesahanConfigSync(hospitalId || identifier || namaRs, namaRs);
     if (localCfg) {
       setPengesahanConfig(localCfg);
     }
@@ -282,7 +298,7 @@ export default function LaporanTab({
     // 2. Fresh remote update (non-blocking)
     const fetchPengesahan = async () => {
       try {
-        const cfg = await getPengesahanConfig(identifier || hospitalId || namaRs, namaRs);
+        const cfg = await getPengesahanConfig(hospitalId || identifier || namaRs, namaRs);
         if (isMounted && cfg) {
           setPengesahanConfig(cfg);
         }
@@ -357,8 +373,9 @@ export default function LaporanTab({
 
   const lastAutoSelectedKeyRef = useRef<string>('');
 
-  // Auto-select latest year with data once per hospital context (without overwriting manual selection on background sync)
+  // Auto-select latest year with data once per hospital context ONLY when no explicit external year was supplied
   React.useEffect(() => {
+    if (externalSelectedYear) return;
     const contextKey = `${role}:${identifier}:${hospitalId}:${namaRs}`;
     if (lastAutoSelectedKeyRef.current === contextKey) return;
     if (validSurveys.length === 0) return;
@@ -370,10 +387,10 @@ export default function LaporanTab({
     });
     const sortedYears = Array.from(yearsWithData).sort((a, b) => b.localeCompare(a));
     if (sortedYears.length > 0) {
-      setSelectedYear(sortedYears[0]);
+      setSelectedYearState(sortedYears[0]);
       lastAutoSelectedKeyRef.current = contextKey;
     }
-  }, [validSurveys, role, identifier, hospitalId, namaRs]);
+  }, [validSurveys, role, identifier, hospitalId, namaRs, externalSelectedYear]);
 
   // Extract available years
   const availableYears = useMemo(() => {
@@ -1248,7 +1265,7 @@ export default function LaporanTab({
 
   const priorYearScores = useMemo(() => {
     if (!previousYear) return null;
-    const priorSurveys = validSurveys.filter(s => s.tanggalInput && s.tanggalInput.includes(previousYear));
+    const priorSurveys = validSurveys.filter(s => extractYear(s.tanggalInput) === previousYear);
     if (priorSurveys.length === 0) return null;
     return computeDimensionScores(priorSurveys);
   }, [previousYear, validSurveys]);
@@ -1653,10 +1670,26 @@ export default function LaporanTab({
     };
   }, [activeSurveys, activeHospitalName, selectedYear]);
 
-  // Benchmark Approved Hospitals List
-  const approvedBenchmarkHospitals = useMemo(() => {
-    return accounts.filter(a => a.namaRs && a.namaRs !== activeHospitalName);
-  }, [accounts, activeHospitalName]);
+  // Benchmark Selectable Hospitals List (fixes broken a.role === 'rs' filter since HospitalAccount has no role column)
+  const selectableBenchmarkHospitals = useMemo(() => {
+    const selfNameLower = (activeHospitalName || namaRs || '').trim().toLowerCase();
+    const selfIdLower = (hospitalId || '').trim().toLowerCase();
+    const selfIdentLower = (identifier || '').trim().toLowerCase();
+
+    return accounts.filter(a => {
+      if (!a || !a.namaRs) return false;
+      if (a.role && a.role === 'admin') return false;
+      if (a.status && a.status !== 'Approved' && a.status !== 'Active') return false;
+      const aId = String(a.id || '').trim().toLowerCase();
+      const aUser = String(a.username || '').trim().toLowerCase();
+      const aName = String(a.namaRs || '').trim().toLowerCase();
+      const isSelf =
+        (selfIdLower && (aId === selfIdLower || aUser === selfIdLower)) ||
+        (selfIdentLower && (aUser === selfIdentLower || aId === selfIdentLower)) ||
+        (selfNameLower && aName === selfNameLower);
+      return !isSelf;
+    });
+  }, [accounts, activeHospitalName, namaRs, hospitalId, identifier]);
 
   const selectedBenchmarkHospital = useMemo(() => {
     if (selectedBenchmarkId === 'none') return null;
@@ -1682,19 +1715,19 @@ export default function LaporanTab({
   // Request status for selected hospital
   const currentRequestForSelectedHospital = useMemo(() => {
     if (!selectedBenchmarkHospital) return null;
-    return requests.find(r => 
-      (r.requester_id === hospitalId || r.requester_name.toLowerCase() === namaRs.toLowerCase()) &&
-      (r.target_id === selectedBenchmarkHospital.id || r.target_name.toLowerCase() === selectedBenchmarkHospital.namaRs.toLowerCase())
+    return requests.find(r =>
+      (r.requester_id === hospitalId || r.requester_id === identifier || (r.requester_name || '').toLowerCase() === (namaRs || '').toLowerCase()) &&
+      (r.target_id === selectedBenchmarkHospital.id || (r.target_name || '').toLowerCase() === (selectedBenchmarkHospital.namaRs || '').toLowerCase())
     );
-  }, [requests, selectedBenchmarkHospital, hospitalId, namaRs]);
+  }, [requests, selectedBenchmarkHospital, hospitalId, identifier, namaRs]);
 
   const benchmarkData = useMemo(() => {
     if (!selectedBenchmarkHospital || targetHospitalSurveys.length === 0) return null;
-    
+
     // Filter target surveys by selected year if applicable
     const filteredTarget = targetHospitalSurveys.filter(s => {
       if (selectedYear === 'Semua Tahun') return true;
-      return s.tanggalInput && s.tanggalInput.includes(selectedYear);
+      return extractYear(s.tanggalInput) === selectedYear;
     });
 
     const targetScores = computeDimensionScores(filteredTarget);
@@ -1717,7 +1750,7 @@ export default function LaporanTab({
     if (availableYears.length <= 2) return null;
     const yearScores: { year: string; average: number }[] = [];
     availableYears.filter(y => y !== 'Semua Tahun').forEach(year => {
-      const yrSurveys = validSurveys.filter(s => s.tanggalInput && s.tanggalInput.includes(year));
+      const yrSurveys = validSurveys.filter(s => extractYear(s.tanggalInput) === year);
       if (yrSurveys.length > 0) {
         const yrDim = computeDimensionScores(yrSurveys);
         const avg = yrDim.reduce((acc, d) => acc + d.percentage, 0) / yrDim.length;
@@ -1961,10 +1994,10 @@ export default function LaporanTab({
               className={`bg-transparent font-extrabold outline-none cursor-pointer focus:ring-0 pr-1 max-w-[160px] truncate text-teal-950`}
             >
               <option value="none">Benchmark RS</option>
-              {accounts.filter(a => a.role === 'rs' && a.id !== (hospitalId || identifier)).map(rs => {
-                const isApproved = requests.some(r => 
-                  (r.requester_id === hospitalId || r.requester_name.toLowerCase() === namaRs.toLowerCase()) &&
-                  (r.target_id === rs.id || r.target_name.toLowerCase() === rs.namaRs.toLowerCase()) &&
+              {selectableBenchmarkHospitals.map(rs => {
+                const isApproved = role === 'admin' || requests.some(r =>
+                  (r.requester_id === hospitalId || r.requester_id === identifier || (r.requester_name || '').toLowerCase() === (namaRs || '').toLowerCase()) &&
+                  (r.target_id === rs.id || (r.target_name || '').toLowerCase() === (rs.namaRs || '').toLowerCase()) &&
                   r.status === 'approved'
                 );
                 return (

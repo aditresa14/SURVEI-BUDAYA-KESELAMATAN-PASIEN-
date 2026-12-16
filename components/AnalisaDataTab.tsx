@@ -124,45 +124,37 @@ const E1Tooltip = ({ active, payload, label }: any) => {
 
 const ReportedEventsTooltip = ({ active, payload, label }: any) => {
   if (active && payload && payload.length) {
-    const rsData = payload.find((p: any) => p.dataKey === 'Rumah Sakit Anda' || (typeof p.dataKey === 'string' && p.dataKey.startsWith('Tahun '))) || payload[0];
-    const benchmarkData = payload.find((p: any) => p !== rsData);
-    const benchmarkLabel = benchmarkData ? (benchmarkData.name || benchmarkData.dataKey) : 'RS Pembanding';
-    const rsLabel = rsData ? (rsData.name || rsData.dataKey) : 'Rumah Sakit';
-
     return (
-      <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl shadow-xl text-xs space-y-4 min-w-[260px] text-slate-200">
+      <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl shadow-xl text-xs space-y-3 min-w-[260px] text-slate-200">
         <p className="font-bold text-slate-100 border-b border-slate-800 pb-2 text-sm">{label}</p>
-        
-        {rsData && (
-          <div className="space-y-1">
-            <p className="font-bold text-blue-400 flex items-center gap-1.5 font-poppins">
-              <span className="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
-              {rsLabel}
-            </p>
-            <div className="pl-4 space-y-0.5 text-slate-300">
-              <p>Kategori : <span className="font-semibold text-white">{label}</span></p>
-              <p>Persentase : <span className="font-semibold text-white">{Number(Number(rsData.value ?? 0).toFixed(1)).toLocaleString('id-ID')}%</span></p>
-              <p>Jumlah Responden : <span className="font-semibold text-white">{rsData.payload[`${rsData.dataKey} Count`] || rsData.payload['Rumah Sakit Anda Count'] || 0}</span></p>
-            </div>
-          </div>
-        )}
-        
-        {benchmarkData && (
-          <>
-            <div className="border-t border-slate-800 my-2"></div>
-            <div className="space-y-1">
-              <p className="font-bold text-slate-400 flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-300 border border-slate-500"></span>
-                {benchmarkLabel}
+        {payload.map((entry: any, idx: number) => {
+          const entryLabel = entry.name || entry.dataKey;
+          const countKey = `${entry.dataKey} Count`;
+          const countVal = entry.payload?.[countKey] ?? (
+            entry.dataKey === 'Rumah Sakit Anda'
+              ? entry.payload?.['Rumah Sakit Anda Count']
+              : entry.dataKey === 'Tahun 2'
+                ? entry.payload?.['Tahun 2 Count']
+                : (entry.payload?.['Data Pembanding Count'] ?? entry.payload?.['RS Uji Coba Count'] ?? 0)
+          );
+          const dotColor = entry.color && !String(entry.color).startsWith('url(')
+            ? entry.color
+            : (entry.dataKey === 'Tahun 2' ? '#f97316' : entry.dataKey === 'Rumah Sakit Anda' ? '#3b82f6' : '#94a3b8');
+
+          return (
+            <div key={`${entry.dataKey}-${idx}`} className={`space-y-1 ${idx > 0 ? 'border-t border-slate-800 pt-2.5' : ''}`}>
+              <p className="font-bold text-slate-100 flex items-center gap-1.5 font-poppins">
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }}></span>
+                {entryLabel}
               </p>
               <div className="pl-4 space-y-0.5 text-slate-300">
                 <p>Kategori : <span className="font-semibold text-white">{label}</span></p>
-                <p>Persentase : <span className="font-semibold text-white">{Number(Number(benchmarkData.value ?? 0).toFixed(1)).toLocaleString('id-ID')}%</span></p>
-                <p>Jumlah Responden : <span className="font-semibold text-white">{(benchmarkData.payload[`${benchmarkData.dataKey} Count`] || benchmarkData.payload['Data Pembanding Count'] || benchmarkData.payload['Rumah Sakit Uji Coba Count'] || benchmarkData.payload['RS Uji Coba Count'] || benchmarkData.payload['RS Uji Coba atau Rumah Sakit Uji Coba Count'] || 0).toLocaleString('id-ID')}</span></p>
+                <p>Persentase : <span className="font-semibold text-white">{Number(Number(entry.value ?? 0).toFixed(1)).toLocaleString('id-ID')}%</span></p>
+                <p>Jumlah Responden : <span className="font-semibold text-white">{Number(countVal || 0).toLocaleString('id-ID')}</span></p>
               </div>
             </div>
-          </>
-        )}
+          );
+        })}
       </div>
     );
   }
@@ -240,6 +232,8 @@ interface AnalisaDataTabProps {
   accounts?: HospitalAccount[];
   requests?: BenchmarkRequest[];
   onRefreshRequests?: () => void;
+  selectedYear?: string;
+  onYearChange?: (year: string) => void;
 }
 
 function extractYear(tanggalStr?: string): string {
@@ -351,7 +345,7 @@ function BenchmarkHeaderCard({
   );
 }
 
-export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hospitalId, accounts = [], requests = [], onRefreshRequests }: AnalisaDataTabProps) {
+export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hospitalId, accounts = [], requests = [], onRefreshRequests, selectedYear, onYearChange }: AnalisaDataTabProps) {
   const tabContentRef = useRef<HTMLDivElement>(null);
   const [activeView, setActiveView] = useState<'main' | 'hospital' | 'unit' | 'position' | 'tenure' | 'interaction' | 'benchmark'>('main');
   const [benchmarkSubView, setBenchmarkSubView] = useState<string | null>(null);
@@ -360,7 +354,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   const [unitSubView, setUnitSubView] = useState<string | null>(null);
   const [tenureSubView, setTenureSubView] = useState<string | null>(null);
   const [interactionSubView, setInteractionSubView] = useState<string | null>(null);
-  const [mode, setMode] = useState<'Tunggal' | 'Perbandingan'>('Tunggal');
+  const [mode, setModeState] = useState<'Tunggal' | 'Perbandingan'>('Tunggal');
   const [commentFilter, setCommentFilter] = useState<'semua' | 'positif' | 'konstruktif'>('semua');
 
   // Benchmark Hospital Selection State
@@ -533,7 +527,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   useEffect(() => {
     async function loadPositions() {
       try {
-        const data = await getMasterPosisi(namaRs);
+        const data = await getMasterPosisi(namaRs, hospitalId || identifier);
         if (data && data.length > 0) {
           setMasterPositions(data);
         } else {
@@ -544,10 +538,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         setMasterPositions(DEFAULT_STAFF_POSITIONS);
       }
     }
-    if (namaRs) {
+    if (namaRs || hospitalId || identifier) {
       loadPositions();
     }
-  }, [namaRs]);
+  }, [namaRs, hospitalId, identifier]);
 
   // Reset pagination on search
   useEffect(() => {
@@ -596,15 +590,49 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, [actualSurveys]);
 
   const currentYear = new Date().getFullYear().toString();
-  const [tahun1, setTahun1] = useState<string>(actualDataYears[0] || currentYear);
+  const [tahun1, setTahun1State] = useState<string>(selectedYear || actualDataYears[0] || currentYear);
   const [tahun2, setTahun2] = useState<string>(actualDataYears[1] || actualDataYears[0] || currentYear);
+
+  const setTahun1 = useCallback((nextYear: string) => {
+    setTahun1State(nextYear);
+    if (mode === 'Tunggal') {
+      onYearChange?.(nextYear);
+    }
+  }, [mode, onYearChange]);
+
+  const setMode = useCallback((nextMode: 'Tunggal' | 'Perbandingan') => {
+    setModeState(nextMode);
+    if (nextMode === 'Perbandingan' && tahun1 === 'Semua Tahun') {
+      const concreteYear1 = actualDataYears[0] || currentYear;
+      const concreteYear2 = actualDataYears.find(y => y !== concreteYear1) || String(Number(concreteYear1) - 1);
+      setTahun1State(concreteYear1);
+      setTahun2(concreteYear2);
+    }
+  }, [tahun1, actualDataYears, currentYear]);
+
+  // Synchronize with Dashboard's header year selector
+  useEffect(() => {
+    if (!selectedYear) return;
+    if (selectedYear === 'Semua Tahun') {
+      setModeState('Tunggal');
+      setTahun1State('Semua Tahun');
+    } else if (selectedYear !== tahun1) {
+      setTahun1State(selectedYear);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedYear]);
+
+  const matchesYear = useCallback((tanggalInput: string | undefined, targetYear: string) => {
+    if (targetYear === 'Semua Tahun') return true;
+    return extractYear(tanggalInput) === targetYear;
+  }, []);
 
   const filterTargetSurveysByYear = useCallback((targetSurveys: SurveyData[]) => {
     const cleanSurveys = targetSurveys.filter(s => s && s.id && s.id !== 'MASTER_BENCHMARK' && !s.id.startsWith('LINK_CONFIG_') && !('token' in ((s.dimensiScores as any) || {})));
     if (cleanSurveys.length === 0) return [];
     let filtered: SurveyData[] = [];
     if (mode === 'Tunggal') {
-      filtered = cleanSurveys.filter(s => extractYear(s.tanggalInput) === tahun1);
+      filtered = cleanSurveys.filter(s => matchesYear(s.tanggalInput, tahun1));
     } else {
       filtered = cleanSurveys.filter(s => {
         const y = extractYear(s.tanggalInput);
@@ -612,7 +640,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       });
     }
     return filtered.length > 0 ? filtered : cleanSurveys;
-  }, [tahun1, tahun2, mode]);
+  }, [tahun1, tahun2, mode, matchesYear]);
 
   const masterBenchmarkData = useMemo(() => {
     if (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0) {
@@ -679,55 +707,49 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     getBenchmarkInteraksi().then(setBenchmarkInteraksiData);
   }, []);
 
-  const dataTahun1 = useMemo(() => computeDimensionScores(actualSurveys.filter(s => extractYear(s.tanggalInput) === tahun1), masterBenchmarkData), [actualSurveys, tahun1, masterBenchmarkData]);
-  const dataTahun2 = useMemo(() => computeDimensionScores(actualSurveys.filter(s => extractYear(s.tanggalInput) === tahun2), masterBenchmarkData), [actualSurveys, tahun2, masterBenchmarkData]);
+  const dataTahun1 = useMemo(() => computeDimensionScores(actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun1)), masterBenchmarkData), [actualSurveys, tahun1, masterBenchmarkData, matchesYear]);
+  const dataTahun2 = useMemo(() => computeDimensionScores(actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun2)), masterBenchmarkData), [actualSurveys, tahun2, masterBenchmarkData, matchesYear]);
 
-  const allSelectableYears = useMemo(() => {
+  const concreteSelectableYears = useMemo(() => {
     const years = new Set([...actualDataYears, '2024', '2025', '2026']);
     return Array.from(years).sort((a, b) => b.localeCompare(a));
   }, [actualDataYears]);
 
+  const allSelectableYears = useMemo(() => {
+    return mode === 'Tunggal' ? ['Semua Tahun', ...concreteSelectableYears] : concreteSelectableYears;
+  }, [mode, concreteSelectableYears]);
+
   const e1Stats = useMemo(() => {
-    let targetSurveys = actualSurveys.filter(s => extractYear(s.tanggalInput) === tahun1);
-    if (mode === 'Perbandingan') {
-      targetSurveys = actualSurveys.filter(s => {
-        const y = extractYear(s.tanggalInput);
-        return y === tahun1 || y === tahun2;
+    const computeGradeCounts = (list: SurveyData[]) => {
+      let totalValid = 0;
+      const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+      list.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
+        const raw = (survey.dimensiScores as any)?._rawAnswers;
+        const val = parseValidLikertAnswer(raw?.ansE);
+        if (val !== null) {
+          counts[val as keyof typeof counts] += weight;
+          totalValid += weight;
+        }
       });
-    }
-    
-    let totalValid = 0;
-    const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-    
-    targetSurveys.forEach(survey => {
-      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
-      const raw = (survey.dimensiScores as any)?._rawAnswers;
-      const val = parseValidLikertAnswer(raw?.ansE);
-      if (val !== null) {
-        counts[val as keyof typeof counts] += weight;
-        totalValid += weight;
-      }
-    });
+      return { counts, totalValid };
+    };
 
-    const getPct = (val: number) => totalValid > 0 ? (val / totalValid) * 100 : 0;
+    const period1Surveys = actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun1));
+    const period2Surveys = actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun2));
 
-    let targetValid = 0;
-    const targetCounts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-    
+    const { counts: counts1, totalValid: totalValid1 } = computeGradeCounts(period1Surveys);
+    const { counts: counts2, totalValid: totalValid2 } = computeGradeCounts(period2Surveys);
+
+    const getPct1 = (val: number) => totalValid1 > 0 ? (val / totalValid1) * 100 : 0;
+    const getPct2 = (val: number) => totalValid2 > 0 ? (val / totalValid2) * 100 : 0;
+
     // Calculate benchmark from active benchmark surveys (target hospital or national average)
     const surveysToUse = (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0)
       ? filterTargetSurveysByYear(targetHospitalSurveys)
       : surveys.filter(s => isSurveyResponse(s) && s.id !== 'MASTER_BENCHMARK' && (!hospitalId || (s as any).hospital_id !== hospitalId));
 
-    surveysToUse.forEach(survey => {
-      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
-      const raw = (survey.dimensiScores as any)?._rawAnswers;
-      const val = parseValidLikertAnswer(raw?.ansE);
-      if (val !== null) {
-        targetCounts[val as keyof typeof targetCounts] += weight;
-        targetValid += weight;
-      }
-    });
+    const { counts: targetCounts, totalValid: targetValid } = computeGradeCounts(surveysToUse);
 
     const defaultBenchmarkPcts: Record<number, number> = { 5: 28, 4: 39, 3: 23, 2: 9, 1: 1 };
     const getTargetPct = (val: number) => {
@@ -739,13 +761,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     };
 
     return [
-      { kategori: 'Luar Biasa', 'Rumah Sakit Anda': getPct(counts[5]), [activeBenchmarkLabel]: getTargetPct(5) },
-      { kategori: 'Sangat Baik', 'Rumah Sakit Anda': getPct(counts[4]), [activeBenchmarkLabel]: getTargetPct(4) },
-      { kategori: 'Baik', 'Rumah Sakit Anda': getPct(counts[3]), [activeBenchmarkLabel]: getTargetPct(3) },
-      { kategori: 'Biasa', 'Rumah Sakit Anda': getPct(counts[2]), [activeBenchmarkLabel]: getTargetPct(2) },
-      { kategori: 'Buruk', 'Rumah Sakit Anda': getPct(counts[1]), [activeBenchmarkLabel]: getTargetPct(1) },
+      { kategori: 'Luar Biasa', 'Rumah Sakit Anda': getPct1(counts1[5]), 'Tahun 2': getPct2(counts2[5]), [activeBenchmarkLabel]: getTargetPct(5) },
+      { kategori: 'Sangat Baik', 'Rumah Sakit Anda': getPct1(counts1[4]), 'Tahun 2': getPct2(counts2[4]), [activeBenchmarkLabel]: getTargetPct(4) },
+      { kategori: 'Baik', 'Rumah Sakit Anda': getPct1(counts1[3]), 'Tahun 2': getPct2(counts2[3]), [activeBenchmarkLabel]: getTargetPct(3) },
+      { kategori: 'Biasa', 'Rumah Sakit Anda': getPct1(counts1[2]), 'Tahun 2': getPct2(counts2[2]), [activeBenchmarkLabel]: getTargetPct(2) },
+      { kategori: 'Buruk', 'Rumah Sakit Anda': getPct1(counts1[1]), 'Tahun 2': getPct2(counts2[1]), [activeBenchmarkLabel]: getTargetPct(1) },
     ];
-  }, [actualSurveys, tahun1, tahun2, mode, selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, activeBenchmarkLabel, filterTargetSurveysByYear, surveys, hospitalId]);
+  }, [actualSurveys, tahun1, tahun2, matchesYear, selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, activeBenchmarkLabel, filterTargetSurveysByYear, surveys, hospitalId]);
 
   // SOPS 2.0 Question Items Mapping
   const STATEMENTS_A = useMemo(() => [
@@ -796,12 +818,12 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   ], []);
 
   const hospitalSurveys = useMemo(() => {
-    return actualSurveys.filter(s => extractYear(s.tanggalInput) === tahun1);
-  }, [actualSurveys, tahun1]);
+    return actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun1));
+  }, [actualSurveys, tahun1, matchesYear]);
 
   const hospitalSurveys2 = useMemo(() => {
-    return actualSurveys.filter(s => extractYear(s.tanggalInput) === tahun2);
-  }, [actualSurveys, tahun2]);
+    return actualSurveys.filter(s => matchesYear(s.tanggalInput, tahun2));
+  }, [actualSurveys, tahun2, matchesYear]);
 
   const activeBenchmarkSurveys = useMemo(() => {
     if (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0) {
@@ -1259,96 +1281,58 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     return { d1Data, d2Data, d3Data, d1Total, d2Total, d3Total };
   }, [hospitalSurveys]);
 
+  const matchesReportedEventsFilters = useCallback((survey: SurveyData) => {
+    const raw = (survey.dimensiScores as any)?._rawAnswers;
+    if (!raw) return false;
+
+    if (filterUnit !== 'Semua') {
+      const unit = survey.unitKerja || 'Instansi Umum';
+      if (unit !== filterUnit) return false;
+    }
+
+    if (filterProfesi !== 'Semua') {
+      const pos = raw.posisiStaf || 'Lainnya';
+      if (pos !== filterProfesi) return false;
+    }
+
+    if (filterTenureRS !== 'Semua') {
+      const g1 = raw.ansG?.[1] || 'Tidak diisi';
+      if (g1 !== filterTenureRS) return false;
+    }
+
+    if (filterTenureUnit !== 'Semua') {
+      const g2 = raw.ansG?.[2] || 'Tidak diisi';
+      if (g2 !== filterTenureUnit) return false;
+    }
+
+    if (filterInteraction !== 'Semua') {
+      const g4 = raw.ansG?.[4];
+      const targetIsDirect = isDirectInteraction(filterInteraction);
+      if (isDirectInteraction(g4) !== targetIsDirect) return false;
+    }
+
+    return true;
+  }, [filterUnit, filterProfesi, filterTenureRS, filterTenureUnit, filterInteraction]);
+
   const filteredSurveysForReportedEvents = useMemo(() => {
-    return actualSurveys.filter(survey => {
-      // 1. Filter by Year (depends on Mode: Tunggal vs Perbandingan)
-      const y = extractYear(survey.tanggalInput);
-      if (mode === 'Tunggal') {
-        if (y !== tahun1) return false;
-      } else {
-        if (y !== tahun1 && y !== tahun2) return false;
-      }
+    return actualSurveys.filter(survey => matchesYear(survey.tanggalInput, tahun1) && matchesReportedEventsFilters(survey));
+  }, [actualSurveys, tahun1, matchesYear, matchesReportedEventsFilters]);
 
-      // Get raw answers
-      const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (!raw) return false;
-
-      // 2. Filter by Unit Kerja
-      if (filterUnit !== 'Semua') {
-        const unit = survey.unitKerja || 'Instansi Umum';
-        if (unit !== filterUnit) return false;
-      }
-
-      // 3. Filter by Profesi/Jabatan
-      if (filterProfesi !== 'Semua') {
-        const pos = raw.posisiStaf || 'Lainnya';
-        if (pos !== filterProfesi) return false;
-      }
-
-      // 4. Filter by Lama Kerja di Rumah Sakit (G1)
-      if (filterTenureRS !== 'Semua') {
-        const g1 = raw.ansG?.[1] || 'Tidak diisi';
-        if (g1 !== filterTenureRS) return false;
-      }
-
-      // 5. Filter by Lama Kerja di Unit (G2)
-      if (filterTenureUnit !== 'Semua') {
-        const g2 = raw.ansG?.[2] || 'Tidak diisi';
-        if (g2 !== filterTenureUnit) return false;
-      }
-
-      // 6. Filter by Interaksi dengan Pasien (G4)
-      if (filterInteraction !== 'Semua') {
-        const g4 = raw.ansG?.[4];
-        const targetIsDirect = isDirectInteraction(filterInteraction);
-        if (isDirectInteraction(g4) !== targetIsDirect) return false;
-      }
-
-      return true;
-    });
-  }, [actualSurveys, mode, tahun1, tahun2, filterUnit, filterProfesi, filterTenureRS, filterTenureUnit, filterInteraction]);
+  const filteredSurveysForReportedEvents2 = useMemo(() => {
+    return actualSurveys.filter(survey => matchesYear(survey.tanggalInput, tahun2) && matchesReportedEventsFilters(survey));
+  }, [actualSurveys, tahun2, matchesYear, matchesReportedEventsFilters]);
 
   const reportedEventsStats1 = useMemo(() => calculateReportedEventsStats(hospitalSurveys), [calculateReportedEventsStats, hospitalSurveys]);
   const reportedEventsStats2 = useMemo(() => calculateReportedEventsStats(hospitalSurveys2), [calculateReportedEventsStats, hospitalSurveys2]);
 
   const reportedEventsComparisonStats = useMemo(() => {
-    const counts: Record<string, number> = {
-      'Tidak ada': 0,
-      '1 sampai 2': 0,
-      '3 sampai 5': 0,
-      '6 hingga 10': 0,
-      '11 atau lebih': 0
-    };
-    let total = 0;
+    return calculateReportedEventsStats(filteredSurveysForReportedEvents);
+  }, [calculateReportedEventsStats, filteredSurveysForReportedEvents]);
 
-    filteredSurveysForReportedEvents.forEach(survey => {
-      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
-      const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (raw) {
-        const val = raw.ansD?.[3];
-        if (val && counts[val] !== undefined) {
-          counts[val] += weight;
-          total += weight;
-        }
-      }
-    });
+  const reportedEventsComparisonStats2 = useMemo(() => {
+    return calculateReportedEventsStats(filteredSurveysForReportedEvents2);
+  }, [calculateReportedEventsStats, filteredSurveysForReportedEvents2]);
 
-    const getPct = (key: string) => total > 0 ? (counts[key] / total) * 100 : 0;
-
-    return {
-      total,
-      counts,
-      percentages: {
-        'Tidak ada': getPct('Tidak ada'),
-        '1 sampai 2': getPct('1 sampai 2'),
-        '3 sampai 5': getPct('3 sampai 5'),
-        '6 hingga 10': getPct('6 hingga 10'),
-        '11 atau lebih': getPct('11 atau lebih')
-      }
-    };
-  }, [filteredSurveysForReportedEvents]);
-
-  
   const targetReportedEventsStats = useMemo(() => {
     if (selectedBenchmarkHospitalId !== 'default' && activeBenchmarkSurveys.length > 0) {
       return calculateReportedEventsStats(activeBenchmarkSurveys);
@@ -1368,15 +1352,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     return categories.map(cat => {
       const pMap = (reportedEventsComparisonStats.percentages || {}) as Record<string, number>;
       const cMap = (reportedEventsComparisonStats.counts || {}) as Record<string, number>;
+      const pMap2 = (reportedEventsComparisonStats2.percentages || {}) as Record<string, number>;
+      const cMap2 = (reportedEventsComparisonStats2.counts || {}) as Record<string, number>;
       const targetPMap = (targetReportedEventsStats?.percentages || {}) as Record<string, number>;
       const targetCMap = (targetReportedEventsStats?.counts || {}) as Record<string, number>;
 
       const rsPct = pMap[cat.key] || 0;
       const rsCount = cMap[cat.key] || 0;
-      const bmPct = (selectedBenchmarkHospitalId !== 'default' && targetReportedEventsStats) 
+      const rsPct2 = pMap2[cat.key] || 0;
+      const rsCount2 = cMap2[cat.key] || 0;
+      const bmPct = (selectedBenchmarkHospitalId !== 'default' && targetReportedEventsStats)
         ? (targetPMap[cat.key] || 0)
         : cat.defaultBm;
-      const bmCount = (selectedBenchmarkHospitalId !== 'default' && targetReportedEventsStats) 
+      const bmCount = (selectedBenchmarkHospitalId !== 'default' && targetReportedEventsStats)
         ? (targetCMap[cat.key] || 0)
         : Math.round(3789 * (cat.defaultBm / 100));
 
@@ -1384,19 +1372,46 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         kategori: cat.label,
         'Rumah Sakit Anda': parseFloat(rsPct.toFixed(1)),
         'Rumah Sakit Anda Count': rsCount,
+        'Tahun 2': parseFloat(rsPct2.toFixed(1)),
+        'Tahun 2 Count': rsCount2,
         [activeBenchmarkLabel]: parseFloat(bmPct.toFixed(1)),
         [`${activeBenchmarkLabel} Count`]: bmCount
       };
     });
-  }, [reportedEventsComparisonStats, targetReportedEventsStats, activeBenchmarkLabel, selectedBenchmarkHospitalId]);
+  }, [reportedEventsComparisonStats, reportedEventsComparisonStats2, targetReportedEventsStats, activeBenchmarkLabel, selectedBenchmarkHospitalId]);
+
+  const hospitalE2ChartData = useMemo(() => {
+    const categories = [
+      { label: 'Tidak Pernah', key: 'Tidak ada' },
+      { label: '1–2 Kejadian', key: '1 sampai 2' },
+      { label: '3–5 Kejadian', key: '3 sampai 5' },
+      { label: '6–10 Kejadian', key: '6 hingga 10' },
+      { label: '≥11 Kejadian', key: '11 atau lebih' },
+    ];
+
+    return categories.map(cat => {
+      const pMap1 = (reportedEventsStats1.percentages || {}) as Record<string, number>;
+      const cMap1 = (reportedEventsStats1.counts || {}) as Record<string, number>;
+      const pMap2 = (reportedEventsStats2.percentages || {}) as Record<string, number>;
+      const cMap2 = (reportedEventsStats2.counts || {}) as Record<string, number>;
+
+      return {
+        kategori: cat.label,
+        'Rumah Sakit Anda': parseFloat((pMap1[cat.key] || 0).toFixed(1)),
+        'Rumah Sakit Anda Count': cMap1[cat.key] || 0,
+        'Tahun 2': parseFloat((pMap2[cat.key] || 0).toFixed(1)),
+        'Tahun 2 Count': cMap2[cat.key] || 0,
+      };
+    });
+  }, [reportedEventsStats1, reportedEventsStats2]);
 
   const hospitalComments = useMemo(() => {
     const list: { id: string; text: string; unit: string; position: string; date: string }[] = [];
     const filteredSurveys = tahun1 && tahun1 !== 'Semua Tahun'
       ? hospitalSurveys.filter(s => {
           const raw = (s.dimensiScores as any)?._rawAnswers;
-          const yr = raw?.tahun_input || (s.tanggalInput ? new Date(s.tanggalInput).getFullYear() : null);
-          return !yr || String(yr) === String(tahun1);
+          const yr = raw?.tahun_input ? String(raw.tahun_input) : extractYear(s.tanggalInput);
+          return !yr || yr === String(tahun1);
         })
       : hospitalSurveys;
 
@@ -4388,12 +4403,20 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                           <YAxis type="number" domain={[0, 100]} stroke="#64748b" tickFormatter={(val) => `${val}%`} />
                           <RechartsTooltip content={<E1Tooltip />} cursor={{ fill: 'rgba(0, 0, 0, 0.02)' }} />
                           <Legend verticalAlign="top" height={36} wrapperStyle={{ color: '#475569', fontSize: '13px', fontWeight: 'bold' }} />
-                          <Bar isAnimationActive={false} name={namaRs || 'Rumah Sakit Anda'} dataKey="Rumah Sakit Anda" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={60} filter="url(#shadow-raised)">
+                          <Bar isAnimationActive={false} name={mode === 'Perbandingan' ? `${namaRs || 'Rumah Sakit Anda'} (${tahun1})` : (namaRs || 'Rumah Sakit Anda')} dataKey="Rumah Sakit Anda" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={60} filter="url(#shadow-raised)">
                             <LabelList dataKey="Rumah Sakit Anda" position="top" formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`} fill="#059669" fontSize={11} fontWeight="bold" />
                             {e1Stats.map((entry, index) => (
                               <Cell key={`cell-rs-${index}`} fill="#10b981" />
                             ))}
                           </Bar>
+                          {mode === 'Perbandingan' && (
+                            <Bar isAnimationActive={false} name={`${namaRs || 'Rumah Sakit Anda'} (${tahun2})`} dataKey="Tahun 2" fill="#f97316" radius={[4, 4, 0, 0]} maxBarSize={60} filter="url(#shadow-raised)">
+                              <LabelList dataKey="Tahun 2" position="top" formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`} fill="#c2410c" fontSize={11} fontWeight="bold" />
+                              {e1Stats.map((entry, index) => (
+                                <Cell key={`cell-rs2-${index}`} fill="#f97316" />
+                              ))}
+                            </Bar>
+                          )}
                           <Bar isAnimationActive={false} name={selectedBenchmarkHospitalId === 'default' ? 'RS Uji Coba' : activeBenchmarkLabel} dataKey={activeBenchmarkLabel} fill="#64748b" radius={[4, 4, 0, 0]} maxBarSize={60} filter="url(#shadow-raised)">
                             <LabelList dataKey={activeBenchmarkLabel} position="top" formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`} fill="#475569" fontSize={11} fontWeight="bold" />
                             {e1Stats.map((entry, index) => (
@@ -4552,9 +4575,17 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                     <div className="p-6 md:p-8 space-y-8">
                       {/* Sub-header info or reset filters */}
                       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4 text-xs font-bold text-slate-500">
-                        <div className="flex items-center gap-1.5 bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg border border-blue-100">
-                          <span>Total Responden Aktif:</span>
-                          <span className="text-sm font-extrabold text-blue-800">{reportedEventsComparisonStats.total}</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5 bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg border border-blue-100">
+                            <span>Total Responden {mode === 'Perbandingan' ? `(${tahun1})` : 'Aktif'}:</span>
+                            <span className="text-sm font-extrabold text-blue-800">{reportedEventsComparisonStats.total}</span>
+                          </div>
+                          {mode === 'Perbandingan' && (
+                            <div className="flex items-center gap-1.5 bg-orange-50 text-orange-700 px-3 py-1.5 rounded-lg border border-orange-100">
+                              <span>Total Responden ({tahun2}):</span>
+                              <span className="text-sm font-extrabold text-orange-800">{reportedEventsComparisonStats2.total}</span>
+                            </div>
+                          )}
                         </div>
                         {(filterUnit !== 'Semua' || filterProfesi !== 'Semua' || filterTenureRS !== 'Semua' || filterTenureUnit !== 'Semua' || filterInteraction !== 'Semua') && (
                           <button 
@@ -4635,7 +4666,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             />
                             <Bar 
                               isAnimationActive={false} 
-                              name={namaRs || 'Rumah Sakit Anda'}
+                              name={mode === 'Perbandingan' ? `${namaRs || 'Rumah Sakit Anda'} (${tahun1})` : (namaRs || 'Rumah Sakit Anda')}
                               dataKey="Rumah Sakit Anda" 
                               fill="url(#royalBlueGrad3D)" 
                               radius={[8, 8, 0, 0]} 
@@ -4651,6 +4682,25 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                 fontWeight="bold" 
                               />
                             </Bar>
+                            {mode === 'Perbandingan' && (
+                              <Bar
+                                isAnimationActive={false}
+                                name={`${namaRs || 'Rumah Sakit Anda'} (${tahun2})`}
+                                dataKey="Tahun 2"
+                                fill="#f97316"
+                                radius={[8, 8, 0, 0]}
+                                maxBarSize={55}
+                              >
+                                <LabelList
+                                  dataKey="Tahun 2"
+                                  position="top"
+                                  formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`}
+                                  fill="#c2410c"
+                                  fontSize={11}
+                                  fontWeight="bold"
+                                />
+                              </Bar>
+                            )}
                             <Bar 
                               isAnimationActive={false} 
                               name={selectedBenchmarkHospitalId === 'default' ? 'RS Uji Coba' : activeBenchmarkLabel}
@@ -5910,9 +5960,14 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                           <YAxis type="number" domain={[0, 100]} stroke="#64748b" tickFormatter={(val) => `${val}%`} />
                           <RechartsTooltip content={<E1Tooltip />} cursor={{ fill: 'rgba(0, 0, 0, 0.02)' }} />
                           <Legend verticalAlign="top" height={36} wrapperStyle={{ color: '#475569', fontSize: '13px', fontWeight: 'bold' }} />
-                          <Bar isAnimationActive={false} name={namaRs || 'Rumah Sakit'} dataKey="Rumah Sakit Anda" fill="#f43f5e" radius={[4, 4, 0, 0]} maxBarSize={50}>
+                          <Bar isAnimationActive={false} name={mode === 'Perbandingan' ? `Tahun ${tahun1}` : (namaRs || 'Rumah Sakit')} dataKey="Rumah Sakit Anda" fill="#f43f5e" radius={[4, 4, 0, 0]} maxBarSize={50}>
                             <LabelList dataKey="Rumah Sakit Anda" position="top" formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`} fill="#be123c" fontSize={11} fontWeight="bold" />
                           </Bar>
+                          {mode === 'Perbandingan' && (
+                            <Bar isAnimationActive={false} name={`Tahun ${tahun2}`} dataKey="Tahun 2" fill="#f97316" radius={[4, 4, 0, 0]} maxBarSize={50}>
+                              <LabelList dataKey="Tahun 2" position="top" formatter={(val: number) => `${Number(Number(val || 0).toFixed(1)).toLocaleString('id-ID')}%`} fill="#c2410c" fontSize={11} fontWeight="bold" />
+                            </Bar>
+                          )}
                         </RechartsBarChart>
                       </ResponsiveContainer>
                     </div>
@@ -6000,7 +6055,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                       <div className="h-[450px]">
                         <ResponsiveContainer width="100%" height="100%">
                           <RechartsBarChart 
-                            data={e2ChartData} 
+                            data={hospitalE2ChartData} 
                             margin={{ top: 25, right: 10, left: -10, bottom: 20 }}
                           >
                             <defs>
@@ -6094,7 +6149,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                     type="hospital-reported"
                     tahun1={tahun1}
                     hospitalSurveys={hospitalSurveys}
-                    reportedEventsComparisonStats={reportedEventsComparisonStats}
+                    reportedEventsComparisonStats={reportedEventsStats1}
                   />
                 </div>
               ) : (

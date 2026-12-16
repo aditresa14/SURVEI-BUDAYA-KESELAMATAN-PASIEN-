@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Users, Search, Plus, Trash2, Edit2, Check, X, ShieldAlert, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
-import { PosisiStaff, getMasterPosisiConfig, getMasterPosisiConfigSync, saveMasterPosisi, SurveyData } from '../lib/db';
+import { mutate as globalMutate } from 'swr';
+import { PosisiStaff, getMasterPosisiConfig, getMasterPosisiConfigSync, saveMasterPosisi, updateSurveyPosisiName, isHospitalMatch, SurveyData } from '../lib/db';
 
 interface MasterPosisiTabProps {
   rsName: string;
+  hospitalKey?: string;
   surveys?: SurveyData[];
 }
 
@@ -19,9 +21,9 @@ const PRESET_POSISI_CATEGORIES = [
   'Lainnya'
 ];
 
-export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTabProps) {
-  const [positions, setPositions] = useState<PosisiStaff[]>(() => getMasterPosisiConfigSync(rsName).positions);
-  const [customCategories, setCustomCategories] = useState<string[]>(() => getMasterPosisiConfigSync(rsName).customCategories || []);
+export default function MasterPosisiTab({ rsName, hospitalKey, surveys = [] }: MasterPosisiTabProps) {
+  const [positions, setPositions] = useState<PosisiStaff[]>(() => getMasterPosisiConfigSync(rsName, hospitalKey).positions);
+  const [customCategories, setCustomCategories] = useState<string[]>(() => getMasterPosisiConfigSync(rsName, hospitalKey).customCategories || []);
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
   
@@ -60,7 +62,7 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
 
   const loadData = useCallback(async () => {
     try {
-      const config = await getMasterPosisiConfig(rsName);
+      const config = await getMasterPosisiConfig(rsName, hospitalKey);
       if (config && config.positions && config.positions.length > 0) {
         setPositions(config.positions);
         setCustomCategories(config.customCategories || []);
@@ -70,11 +72,11 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
     } finally {
       setIsLoading(false);
     }
-  }, [rsName]);
+  }, [rsName, hospitalKey]);
 
   useEffect(() => {
     let isMounted = true;
-    const syncCfg = getMasterPosisiConfigSync(rsName);
+    const syncCfg = getMasterPosisiConfigSync(rsName, hospitalKey);
     setPositions(syncCfg.positions);
     setCustomCategories(syncCfg.customCategories || []);
 
@@ -82,7 +84,7 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
       if (isMounted) setIsLoading(false);
     }, 1000);
 
-    if (rsName) {
+    if (rsName || hospitalKey) {
       loadData();
     } else {
       setIsLoading(false);
@@ -92,7 +94,7 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
       isMounted = false;
       clearTimeout(safetyTimer);
     };
-  }, [rsName, loadData]);
+  }, [rsName, hospitalKey, loadData]);
 
   const notifyMasterDataUpdated = () => {
     if (typeof window !== 'undefined') {
@@ -111,7 +113,7 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
   const handleSavePositions = async (newPositions: PosisiStaff[], newCustomCats: string[] = customCategories) => {
     setPositions(newPositions);
     setCustomCategories(newCustomCats);
-    await saveMasterPosisi(rsName, newPositions, newCustomCats);
+    await saveMasterPosisi(rsName, newPositions, newCustomCats, hospitalKey);
     notifyMasterDataUpdated();
   };
 
@@ -208,6 +210,17 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
       return;
     }
 
+    // Sync renamed position across existing hospital surveys so analytics stay consistent
+    const original = positions.find(p => p.id === isEditing);
+    if (original && original.nama_posisi !== nama) {
+      await updateSurveyPosisiName(rsName, original.nama_posisi, nama, hospitalKey);
+      globalMutate(
+        (key: unknown) => (typeof key === 'string' ? (key === 'ahrq_surveys_all' || key === 'ahrq_surveys') : Array.isArray(key) && key[0] === 'ahrq_surveys'),
+        undefined,
+        { revalidate: true }
+      );
+    }
+
     const updated = positions.map(p => p.id === isEditing ? { ...p, nama_posisi: nama, kategori } as PosisiStaff : p);
     await handleSavePositions(updated, customCategories);
     setIsEditing(null);
@@ -225,8 +238,8 @@ export default function MasterPosisiTab({ rsName, surveys = [] }: MasterPosisiTa
 
   // Delete Validation & Handler
   const initiateDelete = (pos: PosisiStaff) => {
-    // Check if used in survey data for this hospital
-    const hospitalSurveys = surveys.filter(s => s.namaRs === rsName);
+    // Check if used in survey data for this hospital (supports hospital rename)
+    const hospitalSurveys = surveys.filter(s => isHospitalMatch(s, hospitalKey, hospitalKey, rsName));
     const isUsed = hospitalSurveys.some(s => {
       const raw = (s.dimensiScores as any)?._rawAnswers;
       const posInRaw = raw?.posisiStaf || raw?.posisi;

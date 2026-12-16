@@ -109,10 +109,10 @@ export default function PublicSurveyPage() {
         }
 
         const resolvedIdentifier = surveyRecord.unit_kerja || parsedScores.username || parsedScores.unit_kerja || 'default';
-        const resolvedHospitalId = (surveyRecord as any).hospital_id || parsedScores.hospital_id || resolvedIdentifier;
+        let resolvedHospitalId = (surveyRecord as any).hospital_id || parsedScores.hospital_id || resolvedIdentifier;
         let officialRsName = parsedScores.rsName || parsedScores.hospital_name || (surveyRecord.nama_rs !== '_LINK_CONFIG_' ? surveyRecord.nama_rs : '') || 'Rumah Sakit';
 
-        // Cross-check hospital_accounts to guarantee the most up-to-date official hospital name
+        // Cross-check hospital_accounts to guarantee the most up-to-date official hospital name and canonical ID
         try {
           let accQuery = supabase.from('hospital_accounts').select('id, username, nama_rs');
           if (resolvedHospitalId && resolvedIdentifier && resolvedHospitalId !== resolvedIdentifier) {
@@ -123,8 +123,9 @@ export default function PublicSurveyPage() {
             accQuery = accQuery.eq('id', resolvedHospitalId);
           }
           const { data: accData } = await accQuery.limit(1);
-          if (accData && accData.length > 0 && accData[0].nama_rs) {
-            officialRsName = accData[0].nama_rs;
+          if (accData && accData.length > 0) {
+            if (accData[0].nama_rs) officialRsName = accData[0].nama_rs;
+            if (accData[0].id) resolvedHospitalId = accData[0].id;
           }
         } catch (accErr) {
           // Ignore lookup error and fallback to parsedScores.rsName

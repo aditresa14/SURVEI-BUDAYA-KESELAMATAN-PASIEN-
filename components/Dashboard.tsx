@@ -241,6 +241,13 @@ export default function Dashboard({
     return surveys.filter(s => isSurveyResponse(s) && s.namaRs !== '_LINK_CONFIG_' && s.namaRs !== '_MASTER_CONFIG_' && s.id !== 'MASTER_BENCHMARK');
   }, [surveys]);
 
+  const selectedAdminAccount = useMemo(() => {
+    if (role !== 'admin' || selectedRsFilter === 'all' || selectedRsFilter === 'admin') return null;
+    return accounts.find(
+      a => a.username?.toLowerCase() === selectedRsFilter.toLowerCase() || a.id === selectedRsFilter
+    ) || null;
+  }, [role, selectedRsFilter, accounts]);
+
   const activeHospitalNameForLaporan = useMemo(() => {
     if (role === 'admin') {
       if (selectedRsFilter === 'admin') {
@@ -336,15 +343,24 @@ export default function Dashboard({
 
   const handleSaveSurvey = async (newSurvey: SurveyData) => {
     try {
+      // Preserve true hospital ownership when Admin submits a survey on behalf of a selected hospital
+      const targetHospitalId = selectedAdminAccount ? selectedAdminAccount.id : (hospitalId || identifier);
+      const targetUsername = selectedAdminAccount ? selectedAdminAccount.username : identifier;
+      const targetNamaRs = selectedAdminAccount ? selectedAdminAccount.namaRs : (newSurvey.namaRs || namaRs);
+
       const surveyWithUser = {
         ...newSurvey,
+        namaRs: targetNamaRs,
         dimensiScores: {
           ...newSurvey.dimensiScores,
-          username: identifier,
-          hospital_id: hospitalId || identifier
+          username: targetUsername,
+          hospital_id: targetHospitalId,
+          user_id: targetUsername,
+          created_by: identifier,
+          hospital_name: targetNamaRs
         }
       };
-      const saved = await saveSurvey(surveyWithUser, hospitalId || identifier, identifier, identifier, namaRs);
+      await saveSurvey(surveyWithUser, targetHospitalId, targetUsername, identifier, targetNamaRs);
       
       // Mutate all survey-related SWR keys across the application
       await globalMutate(
@@ -964,14 +980,16 @@ export default function Dashboard({
 
         {activeTab === 'analisa-data' && (
           <AnalisaDataTab 
-            surveys={filteredSurveys}
+            surveys={activeHospitalSurveys}
             role={role}
-            identifier={identifier}
-            hospitalId={hospitalId || ''}
-            namaRs={namaRs}
+            identifier={selectedAdminAccount ? selectedAdminAccount.username : (role === 'admin' ? selectedRsFilter : identifier)}
+            hospitalId={selectedAdminAccount ? selectedAdminAccount.id : (role === 'admin' ? selectedRsFilter : (hospitalId || ''))}
+            namaRs={role === 'admin' && selectedRsFilter !== 'all' ? activeHospitalNameForLaporan : namaRs}
             accounts={accounts}
             requests={benchmarkRequests}
             onRefreshRequests={mutateBenchmarkRequests}
+            selectedYear={selectedYear}
+            onYearChange={setSelectedYear}
           />
         )}
 
@@ -984,39 +1002,36 @@ export default function Dashboard({
           />
         )}
 
-        {activeTab === 'input' && (() => {
-          const selectedAcc = (role === 'admin' && selectedRsFilter !== 'all' && selectedRsFilter !== 'admin')
-            ? accounts.find(a => a.username?.toLowerCase() === selectedRsFilter.toLowerCase() || a.id === selectedRsFilter)
-            : null;
-          return (
-            <InputDataTab 
-              currentRsName={selectedAcc ? selectedAcc.namaRs : namaRs} 
-              identifier={selectedAcc ? selectedAcc.username : identifier}
-              hospitalId={selectedAcc ? selectedAcc.id : hospitalId}
-              onSaveSurvey={handleSaveSurvey} 
-              surveys={filteredSurveys}
-            />
-          );
-        })()}
+        {activeTab === 'input' && (
+          <InputDataTab 
+            currentRsName={selectedAdminAccount ? selectedAdminAccount.namaRs : namaRs} 
+            identifier={selectedAdminAccount ? selectedAdminAccount.username : identifier}
+            hospitalId={selectedAdminAccount ? selectedAdminAccount.id : hospitalId}
+            onSaveSurvey={handleSaveSurvey} 
+            surveys={activeHospitalSurveys}
+          />
+        )}
 
         {activeTab === 'laporan' && (
           <LaporanTab 
             surveys={surveysWithConfig}
             role={role}
-            identifier={role === 'admin' ? selectedRsFilter : identifier}
-            hospitalId={role === 'admin' ? selectedRsFilter : (hospitalId || '')}
+            identifier={selectedAdminAccount ? selectedAdminAccount.username : (role === 'admin' ? selectedRsFilter : identifier)}
+            hospitalId={selectedAdminAccount ? selectedAdminAccount.id : (role === 'admin' ? selectedRsFilter : (hospitalId || ''))}
             namaRs={activeHospitalNameForLaporan}
             accounts={accounts}
             requests={benchmarkRequests}
             activeLogo={activeLogo}
+            selectedYear={selectedYear}
+            onYearChange={setSelectedYear}
           />
         )}
 
         {activeTab === 'pengaturan' && (
           <PengaturanTab 
             role={role}
-            identifier={role === 'admin' ? (selectedRsFilter === 'all' ? identifier : selectedRsFilter) : identifier}
-            hospitalId={role === 'admin' ? (selectedRsFilter === 'all' ? undefined : selectedRsFilter) : hospitalId}
+            identifier={selectedAdminAccount ? selectedAdminAccount.username : (role === 'admin' ? (selectedRsFilter === 'all' ? identifier : selectedRsFilter) : identifier)}
+            hospitalId={selectedAdminAccount ? selectedAdminAccount.id : (role === 'admin' ? (selectedRsFilter === 'all' ? undefined : selectedRsFilter) : hospitalId)}
             namaRs={role === 'admin' && selectedRsFilter !== 'all' ? (activeHospitalNameForLaporan || namaRs) : namaRs}
             accounts={accounts} 
             onUpdateRsName={onUpdateRsName} 

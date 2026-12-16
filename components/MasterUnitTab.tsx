@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { MapPin, Search, Plus, Trash2, Edit2, Check, X, ShieldAlert, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
-import { UnitKerja, getMasterUnitConfig, getMasterUnitConfigSync, saveMasterUnit, updateSurveyUnitName, SurveyData } from '../lib/db';
+import { mutate as globalMutate } from 'swr';
+import { UnitKerja, getMasterUnitConfig, getMasterUnitConfigSync, saveMasterUnit, updateSurveyUnitName, isHospitalMatch, SurveyData } from '../lib/db';
 
 interface MasterUnitTabProps {
   rsName: string;
+  hospitalKey?: string;
   surveys?: SurveyData[];
 }
 
@@ -20,9 +22,9 @@ const PRESET_UNIT_CATEGORIES = [
   'Lainnya'
 ];
 
-export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabProps) {
-  const [units, setUnits] = useState<UnitKerja[]>(() => getMasterUnitConfigSync(rsName).units);
-  const [customCategories, setCustomCategories] = useState<string[]>(() => getMasterUnitConfigSync(rsName).customCategories || []);
+export default function MasterUnitTab({ rsName, hospitalKey, surveys = [] }: MasterUnitTabProps) {
+  const [units, setUnits] = useState<UnitKerja[]>(() => getMasterUnitConfigSync(rsName, hospitalKey).units);
+  const [customCategories, setCustomCategories] = useState<string[]>(() => getMasterUnitConfigSync(rsName, hospitalKey).customCategories || []);
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
   
@@ -63,7 +65,7 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
 
   const loadData = useCallback(async () => {
     try {
-      const config = await getMasterUnitConfig(rsName);
+      const config = await getMasterUnitConfig(rsName, hospitalKey);
       if (config && config.units && config.units.length > 0) {
         setUnits(config.units);
         setCustomCategories(config.customCategories || []);
@@ -73,11 +75,11 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
     } finally {
       setIsLoading(false);
     }
-  }, [rsName]);
+  }, [rsName, hospitalKey]);
 
   useEffect(() => {
     let isMounted = true;
-    const syncCfg = getMasterUnitConfigSync(rsName);
+    const syncCfg = getMasterUnitConfigSync(rsName, hospitalKey);
     setUnits(syncCfg.units);
     setCustomCategories(syncCfg.customCategories || []);
 
@@ -85,7 +87,7 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
       if (isMounted) setIsLoading(false);
     }, 1000);
 
-    if (rsName) {
+    if (rsName || hospitalKey) {
       loadData();
     } else {
       setIsLoading(false);
@@ -95,7 +97,7 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
       isMounted = false;
       clearTimeout(safetyTimer);
     };
-  }, [rsName, loadData]);
+  }, [rsName, hospitalKey, loadData]);
 
   const notifyMasterDataUpdated = () => {
     if (typeof window !== 'undefined') {
@@ -114,7 +116,7 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
   const handleSaveUnits = async (newUnits: UnitKerja[], newCustomCats: string[] = customCategories) => {
     setUnits(newUnits);
     setCustomCategories(newCustomCats);
-    await saveMasterUnit(rsName, newUnits, newCustomCats);
+    await saveMasterUnit(rsName, newUnits, newCustomCats, hospitalKey);
     notifyMasterDataUpdated();
   };
 
@@ -215,7 +217,12 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
     // Check if name changed for survey sync
     const original = units.find(u => u.id === isEditing);
     if (original && original.nama_unit !== nama) {
-      await updateSurveyUnitName(rsName, original.nama_unit, nama);
+      await updateSurveyUnitName(rsName, original.nama_unit, nama, hospitalKey);
+      globalMutate(
+        (key: unknown) => (typeof key === 'string' ? (key === 'ahrq_surveys_all' || key === 'ahrq_surveys') : Array.isArray(key) && key[0] === 'ahrq_surveys'),
+        undefined,
+        { revalidate: true }
+      );
     }
 
     const updated = units.map(u => u.id === isEditing ? { ...u, nama_unit: nama, kategori } as UnitKerja : u);
@@ -235,8 +242,8 @@ export default function MasterUnitTab({ rsName, surveys = [] }: MasterUnitTabPro
 
   // Delete Validation & Handler
   const initiateDelete = (unitItem: UnitKerja) => {
-    // Check if used in survey data for this hospital
-    const hospitalSurveys = surveys.filter(s => s.namaRs === rsName);
+    // Check if used in survey data for this hospital (supports hospital rename)
+    const hospitalSurveys = surveys.filter(s => isHospitalMatch(s, hospitalKey, hospitalKey, rsName));
     const isUsed = hospitalSurveys.some(s => {
       const raw = (s.dimensiScores as any)?._rawAnswers;
       const unitInRaw = raw?.unitKerja || raw?.unit;

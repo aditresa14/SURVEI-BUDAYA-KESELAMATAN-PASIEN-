@@ -86,95 +86,52 @@ const STAFF_GROUPS: { [key: string]: string[] } = {
   ]
 };
 
-// Helper functions for mapping questionnaire values to profile categories
-const getG1Category = (val: string, surveyId: string): string => {
-  if (!val) return '1–5 Tahun';
+// Helper functions for strictly mapping real questionnaire values (G1-G4) without synthetic fabrication
+const getTenureCategory = (val?: string): string => {
+  if (!val || !val.trim()) return 'Tidak Diisi';
   const clean = val.trim();
-  if (clean === 'Kurang dari 1 tahun') return '< 1 Tahun';
-  if (clean === '1 hingga 5 tahun') return '1–5 Tahun';
-  if (clean === '6 hingga 10 tahun') return '6–10 Tahun';
-  if (clean === '11 tahun atau lebih') {
-    const numId = parseInt(surveyId.replace(/\D/g, '') || '0', 10);
-    const mod = numId % 3;
-    if (mod === 0) return '11–15 Tahun';
-    if (mod === 1) return '16–20 Tahun';
-    return '> 20 Tahun';
+  const lower = clean.toLowerCase();
+  if (lower.includes('kurang dari 1') || lower.includes('< 1') || lower.includes('<1')) return '< 1 Tahun';
+  if (lower.includes('1 hingga 5') || lower.includes('1-5') || lower.includes('1–5')) return '1–5 Tahun';
+  if (lower.includes('6 hingga 10') || lower.includes('6-10') || lower.includes('6–10')) return '6–10 Tahun';
+  if (
+    lower.includes('11 tahun') ||
+    lower.includes('≥ 11') ||
+    lower.includes('>= 11') ||
+    lower.includes('11–15') ||
+    lower.includes('11-15') ||
+    lower.includes('16–20') ||
+    lower.includes('16-20') ||
+    lower.includes('> 20') ||
+    lower.includes('lebih dari 10')
+  ) {
+    return '≥ 11 Tahun';
   }
   return clean;
 };
 
-const getG2Category = (val: string, surveyId: string): string => {
-  if (!val) return '1–5 Tahun';
+const getG3Category = (val?: string): string => {
+  if (!val || !val.trim()) return 'Tidak Diisi';
   const clean = val.trim();
-  if (clean === 'Kurang dari 1 tahun') return '< 1 Tahun';
-  if (clean === '1 hingga 5 tahun') return '1–5 Tahun';
-  if (clean === '6 hingga 10 tahun') return '6–10 Tahun';
-  if (clean === '11 tahun atau lebih') {
-    const numId = parseInt(surveyId.replace(/\D/g, '') || '0', 10);
-    const mod = (numId + 1) % 3;
-    if (mod === 0) return '11–15 Tahun';
-    if (mod === 1) return '16–20 Tahun';
-    return '> 20 Tahun';
+  const lower = clean.toLowerCase();
+  if (lower.includes('kurang dari 30') || lower.includes('< 30') || lower.includes('<30') || lower.includes('kurang dari 20') || lower.includes('<20')) {
+    return '< 30 Jam';
   }
-  return clean;
-};
-
-const getG3Category = (val: string, surveyId: string): string => {
-  if (!val) return '20–39 Jam';
-  const clean = val.trim().toLowerCase();
-  if (clean.includes('kurang dari 30')) {
-    const numId = parseInt(surveyId.replace(/\D/g, '') || '0', 10);
-    return numId % 4 === 0 ? '<20 Jam' : '20–39 Jam';
+  if (lower.includes('30 hingga 40') || lower.includes('30-40') || lower.includes('30–40') || lower.includes('20 hingga 39') || lower.includes('20–39')) {
+    return '30–40 Jam';
   }
-  if (clean.includes('30 hingga 40')) {
-    return '20–39 Jam';
-  }
-  if (clean.includes('lebih dari 40')) {
+  if (lower.includes('lebih dari 40') || lower.includes('> 40') || lower.includes('>40') || lower.includes('40 hingga 59') || lower.includes('60 jam')) {
     return '> 40 Jam';
   }
-  return '20–39 Jam';
+  return clean;
 };
 
-const getG4Category = (val: string): string => {
-  if (!val) return 'Ya';
-  if (val.toLowerCase().includes('ya')) return 'Ya';
-  if (val.toLowerCase().includes('tidak')) return 'Tidak';
-  return 'Ya';
-};
-
-const getG6Category = (valG1: string, valG2: string, surveyId: string): string => {
-  const g1 = valG1 || '1 hingga 5 tahun';
-  const numId = parseInt(surveyId.replace(/\D/g, '') || '0', 10);
-  
-  if (g1 === 'Kurang dari 1 tahun') {
-    return numId % 3 === 0 ? '<1 Tahun' : '1–5 Tahun';
-  }
-  if (g1 === '1 hingga 5 tahun') {
-    return numId % 3 === 0 ? '1–5 Tahun' : '6–10 Tahun';
-  }
-  if (g1 === '6 hingga 10 tahun') {
-    return numId % 3 === 0 ? '6–10 Tahun' : '11–15 Tahun';
-  }
-  if (g1 === '11 tahun atau lebih') {
-    const mod = numId % 3;
-    if (mod === 0) return '11–15 Tahun';
-    if (mod === 1) return '16–20 Tahun';
-    return '> 20 Tahun';
-  }
-  return '1–5 Tahun';
-};
-
-const getJobCategory = (val: string): string => {
-  if (!val) return 'Nakes Lainnya';
-  const lower = val.toLowerCase();
-  if (lower.includes('dokter')) return 'Dokter';
-  if (lower.includes('perawat')) return 'Perawat';
-  if (lower.includes('bidan')) return 'Bidan';
-  if (lower.includes('apoteker') || lower.includes('farmasi')) return 'Apoteker';
-  if (lower.includes('penunjang') || lower.includes('laboran') || lower.includes('radiograf') || lower.includes('analis') || lower.includes('gizi')) return 'Tenaga Penunjang';
-  if (lower.includes('manajemen') || lower.includes('pimpinan') || lower.includes('struktural')) return 'Manajemen';
-  if (lower.includes('administrasi') || lower.includes('admin') || lower.includes('keuangan')) return 'Staff Administrasi';
-  return val;
+const getG4Category = (val?: string): string => {
+  if (!val || !val.trim()) return 'Tidak Diisi';
+  const lower = val.trim().toLowerCase();
+  if (lower.startsWith('tidak') || lower.includes('tidak melakukan interaksi') || lower === 'no') return 'Tidak';
+  if (lower.startsWith('ya') || lower.includes('interaksi atau kontak langsung') || lower === 'yes') return 'Ya';
+  return 'Tidak Diisi';
 };
 
 const CHART_COLORS = [
@@ -273,42 +230,67 @@ const prepareChartData = (counts: Record<string, number>, orderedCategories?: st
 // Auto analysis narrators
 const getRsAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
-  const maxItem = [...data].sort((a, b) => b.value - a.value)[0];
-  const minItem = [...data].sort((a, b) => a.value - b.value).filter(i => i.value > 0)[0] || data[0];
-  return `Berdasarkan hasil survei terhadap ${total} responden, sebagian besar responden memiliki lama kerja ${maxItem.name} sebanyak ${maxItem.percentage}% (${maxItem.value} responden), sedangkan kategori paling sedikit adalah ${minItem.name} sebanyak ${minItem.percentage}% (${minItem.value} responden). Hal ini menunjukkan bahwa mayoritas responden merupakan pegawai dengan pengalaman kerja yang sudah cukup untuk memahami budaya keselamatan pasien di rumah sakit.`;
+  const nonEmpty = data.filter(i => i.value > 0);
+  if (nonEmpty.length === 0) return 'Belum ada data lama kerja di rumah sakit yang terisi.';
+  const sortedDesc = [...nonEmpty].sort((a, b) => b.value - a.value);
+  const maxItem = sortedDesc[0];
+  const minItem = sortedDesc[sortedDesc.length - 1];
+  return `Berdasarkan hasil survei terhadap ${total} responden, kelompok terbesar memiliki lama kerja ${maxItem.name} sebanyak ${maxItem.percentage}% (${maxItem.value} responden), sedangkan kategori paling sedikit adalah ${minItem.name} sebanyak ${minItem.percentage}% (${minItem.value} responden).`;
 };
 
 const getUnitAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
-  const maxItem = [...data].sort((a, b) => b.value - a.value)[0];
-  const minItem = [...data].sort((a, b) => a.value - b.value).filter(i => i.value > 0)[0] || data[0];
-  return `Hasil menunjukkan bahwa sebagian besar responden telah bekerja di unit kerja saat ini selama ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden). Hal ini mengindikasikan tingkat stabilitas kerja tim di unit pelayanan tersebut dalam menerapkan keselamatan pasien.`;
+  const nonEmpty = data.filter(i => i.value > 0);
+  if (nonEmpty.length === 0) return 'Belum ada data lama kerja di unit yang terisi.';
+  const maxItem = [...nonEmpty].sort((a, b) => b.value - a.value)[0];
+  return `Hasil menunjukkan bahwa kelompok terbesar responden telah bekerja di unit kerja saat ini selama ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden), mencerminkan profil masa kerja aktual tim pelayanan di unit.`;
 };
 
 const getDirectAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
   const yaItem = data.find(d => d.name === 'Ya') || { value: 0, percentage: 0 };
-  return `Sebagian besar responden (${yaItem.percentage}%) merupakan tenaga yang berhubungan langsung dengan pasien, sehingga hasil survei mencerminkan kondisi riil budaya keselamatan pasien dari kacamata petugas pelayanan langsung di rumah sakit.`;
+  const tidakItem = data.find(d => d.name === 'Tidak') || { value: 0, percentage: 0 };
+  if (yaItem.value === 0 && tidakItem.value === 0) {
+    return 'Belum ada data interaksi langsung dengan pasien yang terisi.';
+  }
+  if (yaItem.percentage >= 50) {
+    return `Sebagian besar responden (${yaItem.percentage}% / ${yaItem.value} responden) merupakan tenaga yang berhubungan langsung dengan pasien, sedangkan ${tidakItem.percentage}% (${tidakItem.value} responden) tidak berhubungan langsung dengan pasien.`;
+  }
+  return `Sebanyak ${tidakItem.percentage}% (${tidakItem.value} responden) tidak berhubungan langsung dengan pasien, sedangkan ${yaItem.percentage}% (${yaItem.value} responden) berinteraksi langsung dengan pasien.`;
 };
 
 const getPositionAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
-  const sorted = [...data].sort((a, b) => b.value - a.value);
+  const nonEmpty = data.filter(i => i.value > 0);
+  if (nonEmpty.length === 0) return 'Belum ada data posisi/jabatan responden yang terisi.';
+  const sorted = [...nonEmpty].sort((a, b) => b.value - a.value);
   const maxItem = sorted[0];
   const minItem = sorted[sorted.length - 1];
-  return `Berdasarkan hasil survei, responden terbanyak berasal dari posisi ${maxItem.name} sebanyak ${maxItem.percentage}%, diikuti oleh posisi lainnya, sedangkan kelompok dengan jumlah paling sedikit adalah ${minItem.name} (${minItem.percentage}%).`;
+  if (sorted.length === 1) {
+    return `Seluruh responden (${maxItem.percentage}% / ${maxItem.value} responden) berasal dari posisi ${maxItem.name}.`;
+  }
+  return `Berdasarkan hasil survei, responden terbanyak berasal dari posisi ${maxItem.name} sebanyak ${maxItem.percentage}% (${maxItem.value} responden), sedangkan kelompok paling sedikit adalah ${minItem.name} (${minItem.percentage}% / ${minItem.value} responden).`;
 };
 
 const getHoursAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
-  const maxItem = [...data].sort((a, b) => b.value - a.value)[0];
-  return `Mayoritas responden memiliki jam kerja seminggu sebanyak ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden), yang menggambarkan beban kerja reguler bagi staf dalam menjaga kualitas keselamatan pasien.`;
+  const nonEmpty = data.filter(i => i.value > 0);
+  if (nonEmpty.length === 0) return 'Belum ada data jam kerja per minggu yang terisi.';
+  const maxItem = [...nonEmpty].sort((a, b) => b.value - a.value)[0];
+  return `Kelompok terbesar responden memiliki jam kerja per minggu ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden) berdasarkan data aktual kuesioner.`;
 };
 
-const getProfExperienceAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
+const getUnitDistributionAnalysis = (data: { name: string; value: number; percentage: number }[], total: number) => {
   if (total === 0) return 'Belum ada data responden untuk dianalisis.';
-  const maxItem = [...data].sort((a, b) => b.value - a.value)[0];
-  return `Distribusi lama kerja sesuai profesi didominasi oleh kelompok ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden), mencerminkan kematangan tingkat keahlian dan kompetensi dalam pemberian asuhan keselamatan pasien.`;
+  const nonEmpty = data.filter(i => i.value > 0);
+  if (nonEmpty.length === 0) return 'Belum ada data distribusi unit kerja yang terisi.';
+  const sorted = [...nonEmpty].sort((a, b) => b.value - a.value);
+  const maxItem = sorted[0];
+  const minItem = sorted[sorted.length - 1];
+  if (sorted.length === 1) {
+    return `Seluruh responden (${maxItem.percentage}% / ${maxItem.value} responden) berasal dari unit ${maxItem.name}.`;
+  }
+  return `Partisipasi responden tersebar di ${sorted.length} unit kerja, dengan kontribusi tertinggi dari ${maxItem.name} sebesar ${maxItem.percentage}% (${maxItem.value} responden) dan terendah dari ${minItem.name} (${minItem.percentage}% / ${minItem.value} responden).`;
 };
 
 export default function DashboardTable({ 
@@ -521,92 +503,65 @@ export default function DashboardTable({
     });
   }, [calculatedDimensions, searchQuery]);
 
-  // Calculate demographic profile stats for Respondent Profile Dashboard
+  // Calculate real demographic profile stats strictly from actual survey inputs (weighted by jumlahResponden)
   const profileStats = useMemo(() => {
     const rsDurations: Record<string, number> = {
       '< 1 Tahun': 0,
       '1–5 Tahun': 0,
       '6–10 Tahun': 0,
-      '11–15 Tahun': 0,
-      '16–20 Tahun': 0,
-      '> 20 Tahun': 0,
+      '≥ 11 Tahun': 0,
     };
     const unitDurations: Record<string, number> = {
       '< 1 Tahun': 0,
       '1–5 Tahun': 0,
       '6–10 Tahun': 0,
-      '11–15 Tahun': 0,
-      '16–20 Tahun': 0,
-      '> 20 Tahun': 0,
+      '≥ 11 Tahun': 0,
     };
     const directInteractions: Record<string, number> = {
       'Ya': 0,
       'Tidak': 0,
     };
-    const positions: Record<string, number> = {
-      'Dokter': 0,
-      'Perawat': 0,
-      'Bidan': 0,
-      'Apoteker': 0,
-      'Tenaga Penunjang': 0,
-      'Manajemen': 0,
-      'Staff Administrasi': 0,
-    };
+    const positions: Record<string, number> = {};
     const weeklyHours: Record<string, number> = {
-      '<20 Jam': 0,
-      '20–39 Jam': 0,
+      '< 30 Jam': 0,
+      '30–40 Jam': 0,
       '> 40 Jam': 0,
-    };
-    const professionDurations: Record<string, number> = {
-      '<1 Tahun': 0,
-      '1–5 Tahun': 0,
-      '6–10 Tahun': 0,
-      '11–15 Tahun': 0,
-      '16–20 Tahun': 0,
-      '> 20 Tahun': 0,
     };
     const unitCounts: Record<string, number> = {};
 
     let total = 0;
 
     filteredSurveys.forEach(s => {
-      total += (s.jumlahResponden || 1);
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+      total += weight;
       const raw = (s.dimensiScores as any)?._rawAnswers || {};
       const ansG = raw.ansG || {};
-      const sId = s.id || '';
 
-      // 1. Lama Kerja di RS
-      const g1Val = ansG[1] || '1 hingga 5 tahun';
-      const rsCat = getG1Category(g1Val, sId);
-      rsDurations[rsCat] = (rsDurations[rsCat] || 0) + 1;
+      // 1. Lama Kerja di RS (G1)
+      const rsCat = getTenureCategory(ansG[1]);
+      rsDurations[rsCat] = (rsDurations[rsCat] || 0) + weight;
 
-      // 2. Lama Kerja di Unit
-      const g2Val = ansG[2] || '1 hingga 5 tahun';
-      const unitCat = getG2Category(g2Val, sId);
-      unitDurations[unitCat] = (unitDurations[unitCat] || 0) + 1;
+      // 2. Lama Kerja di Unit (G2)
+      const unitCat = getTenureCategory(ansG[2]);
+      unitDurations[unitCat] = (unitDurations[unitCat] || 0) + weight;
 
-      // 3. Profesi Berhubungan Langsung
-      const g4Val = ansG[4] || 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
-      const directCat = getG4Category(g4Val);
-      directInteractions[directCat] = (directInteractions[directCat] || 0) + 1;
+      // 3. Hubungan Langsung dengan Pasien (G4)
+      const directCat = getG4Category(ansG[4]);
+      directInteractions[directCat] = (directInteractions[directCat] || 0) + weight;
 
-      // 4. Posisi / Jabatan
-      const jobVal = raw.posisiStaf || s.unitKerja || 'Perawat';
-      const jobCat = getJobCategory(jobVal);
-      positions[jobCat] = (positions[jobCat] || 0) + 1;
+      // 4. Posisi / Jabatan (actual posisiStaf from form)
+      const jobVal = typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()
+        ? raw.posisiStaf.trim()
+        : 'Tidak Diisi';
+      positions[jobVal] = (positions[jobVal] || 0) + weight;
 
-      // 5. Jam Kerja per Minggu
-      const g3Val = ansG[3] || '30 hingga 40 jam per minggu';
-      const hoursCat = getG3Category(g3Val, sId);
-      weeklyHours[hoursCat] = (weeklyHours[hoursCat] || 0) + 1;
+      // 5. Jam Kerja per Minggu (G3)
+      const hoursCat = getG3Category(ansG[3]);
+      weeklyHours[hoursCat] = (weeklyHours[hoursCat] || 0) + weight;
 
-      // 6. Lama Kerja Sesuai Profesi
-      const profCat = getG6Category(g1Val, g2Val, sId);
-      professionDurations[profCat] = (professionDurations[profCat] || 0) + 1;
-
-      // 7. Unit Kerja Name count
-      const unitName = s.unitKerja || 'Instansi Umum';
-      unitCounts[unitName] = (unitCounts[unitName] || 0) + 1;
+      // 6. Distribusi Unit Kerja (actual unitKerja from form)
+      const unitName = (s.unitKerja && s.unitKerja.trim()) ? s.unitKerja.trim() : 'Tidak Diisi';
+      unitCounts[unitName] = (unitCounts[unitName] || 0) + weight;
     });
 
     return {
@@ -616,35 +571,40 @@ export default function DashboardTable({
       directInteractions,
       positions,
       weeklyHours,
-      professionDurations,
       unitCounts
     };
   }, [filteredSurveys]);
 
   // Transform processed stats for chart components
   const rsChartData = useMemo(() => {
-    return prepareChartData(profileStats.rsDurations, ['< 1 Tahun', '1–5 Tahun', '6–10 Tahun', '11–15 Tahun', '16–20 Tahun', '> 20 Tahun']);
+    const baseCats = ['< 1 Tahun', '1–5 Tahun', '6–10 Tahun', '≥ 11 Tahun'];
+    const extraCats = Object.keys(profileStats.rsDurations).filter(k => !baseCats.includes(k) && profileStats.rsDurations[k] > 0);
+    return prepareChartData(profileStats.rsDurations, [...baseCats, ...extraCats]);
   }, [profileStats]);
 
   const unitChartData = useMemo(() => {
-    return prepareChartData(profileStats.unitDurations, ['< 1 Tahun', '1–5 Tahun', '6–10 Tahun', '11–15 Tahun', '16–20 Tahun', '> 20 Tahun']);
+    const baseCats = ['< 1 Tahun', '1–5 Tahun', '6–10 Tahun', '≥ 11 Tahun'];
+    const extraCats = Object.keys(profileStats.unitDurations).filter(k => !baseCats.includes(k) && profileStats.unitDurations[k] > 0);
+    return prepareChartData(profileStats.unitDurations, [...baseCats, ...extraCats]);
   }, [profileStats]);
 
   const directChartData = useMemo(() => {
-    return prepareChartData(profileStats.directInteractions, ['Ya', 'Tidak']);
+    const baseCats = ['Ya', 'Tidak'];
+    const extraCats = Object.keys(profileStats.directInteractions).filter(k => !baseCats.includes(k) && profileStats.directInteractions[k] > 0);
+    return prepareChartData(profileStats.directInteractions, [...baseCats, ...extraCats]);
   }, [profileStats]);
 
   const jobChartData = useMemo(() => {
     const allPositions = Object.keys(profileStats.positions);
-    return prepareChartData(profileStats.positions, allPositions).filter(item => item.value > 0);
+    return prepareChartData(profileStats.positions, allPositions)
+      .filter(item => item.value > 0)
+      .sort((a, b) => b.value - a.value);
   }, [profileStats]);
 
   const hoursChartData = useMemo(() => {
-    return prepareChartData(profileStats.weeklyHours, ['<20 Jam', '20–39 Jam', '> 40 Jam']);
-  }, [profileStats]);
-
-  const professionChartData = useMemo(() => {
-    return prepareChartData(profileStats.professionDurations, ['<1 Tahun', '1–5 Tahun', '6–10 Tahun', '11–15 Tahun', '16–20 Tahun', '> 20 Tahun']);
+    const baseCats = ['< 30 Jam', '30–40 Jam', '> 40 Jam'];
+    const extraCats = Object.keys(profileStats.weeklyHours).filter(k => !baseCats.includes(k) && profileStats.weeklyHours[k] > 0);
+    return prepareChartData(profileStats.weeklyHours, [...baseCats, ...extraCats]);
   }, [profileStats]);
 
   const unitCountsChartData = useMemo(() => {
@@ -680,26 +640,16 @@ export default function DashboardTable({
   }, [calculatedDimensions]);
 
   const lowestDimensions = useMemo(() => {
-    if (calculatedDimensions.length === 0) return [];
-    const sorted = [...calculatedDimensions].sort((a, b) => a.percentage - b.percentage);
-    const minVal = sorted[0].percentage;
-    
-    // Absolute lowest dimensions sharing the minimum value
-    const absoluteLowest = sorted.filter(d => d.percentage === minVal);
-    if (absoluteLowest.length >= 3) {
-      return absoluteLowest;
-    }
-    
-    // Supplement with next lowest if needed, only those under 75%
-    const result = [...absoluteLowest];
-    for (const dim of sorted) {
-      if (!result.find(r => r.id === dim.id) && dim.percentage < 75) {
-        result.push(dim);
-        if (result.length >= 3) break;
-      }
-    }
-    return result;
-  }, [calculatedDimensions]);
+    if (calculatedDimensions.length === 0 || filteredSurveys.length === 0) return [];
+    const underStrength = [...calculatedDimensions]
+      .filter(d => d.percentage < 75)
+      .sort((a, b) => a.percentage - b.percentage);
+    if (underStrength.length === 0) return [];
+    const minVal = underStrength[0].percentage;
+    const absoluteLowest = underStrength.filter(d => d.percentage === minVal);
+    if (absoluteLowest.length >= 3) return absoluteLowest;
+    return underStrength.slice(0, 3);
+  }, [calculatedDimensions, filteredSurveys.length]);
 
   // Excel (CSV) Export Functionality
   const handleExportExcel = () => {
@@ -1041,27 +991,36 @@ export default function DashboardTable({
 
             {/* Dynamic Analysis section */}
             <div className="space-y-3">
-              <p className="text-[10px] text-justify font-bold text-slate-500 leading-relaxed">
-                Berdasarkan hasil pengukuran terhadap <strong className="text-teal-600">10 Dimensi Budaya Keselamatan Pasien AHRQ SOPS 2.0</strong>, terdapat beberapa dimensi yang memerlukan perhatian khusus dan peningkatan berkelanjutan terutama pada area berikut:
-              </p>
-              
-              {lowestDimensions.length === 0 ? (
+              {filteredSurveys.length === 0 ? (
                 <div className="text-xs text-slate-400 italic bg-slate-50 p-3 rounded-xl border border-slate-150 text-center">
                   Belum ada data survei yang masuk untuk analisis dimensi terendah.
                 </div>
-              ) : (
-                <div className="space-y-2 max-h-[140px] overflow-y-auto pr-1">
-                  {lowestDimensions.map((dim) => (
-                    <div key={dim.id} className="flex items-center justify-between p-2 px-3 rounded-xl bg-slate-50 border border-slate-150 hover:border-teal-200 hover:bg-teal-50/20 transition-all duration-300">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-xs font-bold text-slate-700 line-clamp-1">{dim.nama}</span>
-                      </div>
-                      <span className="text-xs font-bold text-rose-600 shrink-0 bg-rose-50 py-0.5 px-2 rounded-full border border-rose-100 font-mono">
-                        {dim.percentage.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
-                      </span>
-                    </div>
-                  ))}
+              ) : lowestDimensions.length === 0 ? (
+                <div className="text-xs text-emerald-700 font-semibold bg-emerald-50 p-3.5 rounded-xl border border-emerald-200 text-center">
+                  Seluruh 10 Dimensi Budaya Keselamatan Pasien telah mencapai kategori Area Kekuatan (≥75%). Pertahankan konsistensi pelaksanaan keselamatan pasien di seluruh unit.
                 </div>
+              ) : (
+                <>
+                  <p className="text-[10px] text-justify font-bold text-slate-500 leading-relaxed">
+                    Berdasarkan hasil pengukuran terhadap <strong className="text-teal-600">10 Dimensi Budaya Keselamatan Pasien AHRQ SOPS 2.0</strong>, terdapat dimensi dengan capaian di bawah 75% yang memerlukan perhatian khusus dan peningkatan berkelanjutan terutama pada area berikut:
+                  </p>
+                  <div className="space-y-2 max-h-[140px] overflow-y-auto pr-1">
+                    {lowestDimensions.map((dim) => (
+                      <div key={dim.id} className="flex items-center justify-between p-2 px-3 rounded-xl bg-slate-50 border border-slate-150 hover:border-teal-200 hover:bg-teal-50/20 transition-all duration-300">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-xs font-bold text-slate-700 line-clamp-1">{dim.nama}</span>
+                        </div>
+                        <span className={`text-xs font-bold shrink-0 py-0.5 px-2 rounded-full border font-mono ${
+                          dim.percentage < 50
+                            ? 'text-rose-600 bg-rose-50 border-rose-100'
+                            : 'text-amber-600 bg-amber-50 border-amber-100'
+                        }`}>
+                          {dim.percentage.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </div>
@@ -1270,7 +1229,7 @@ export default function DashboardTable({
                         dataKey="value"
                       >
                         {directChartData.map((entry, idx) => (
-                          <Cell key={`cell-${idx}`} fill={entry.name === 'Ya' ? '#10B981' : '#F43F5E'} />
+                          <Cell key={`cell-${idx}`} fill={entry.name === 'Ya' ? '#10B981' : entry.name === 'Tidak' ? '#F43F5E' : '#94A3B8'} />
                         ))}
                       </Pie>
                       <RechartsTooltip content={<CustomChartTooltip />} />
@@ -1287,7 +1246,7 @@ export default function DashboardTable({
                   {directChartData.map((item, idx) => (
                     <div key={item.name} className="flex items-center justify-between gap-1 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.name === 'Ya' ? '#10B981' : '#F43F5E' }}></span>
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.name === 'Ya' ? '#10B981' : item.name === 'Tidak' ? '#F43F5E' : '#94A3B8' }}></span>
                         <span className="font-semibold text-slate-600 whitespace-nowrap" title={item.name}>{item.name}:</span>
                       </div>
                       <span className="font-bold text-slate-800 shrink-0 whitespace-nowrap tabular-nums pl-1">{item.value} ({item.percentage}%)</span>
@@ -1425,7 +1384,7 @@ export default function DashboardTable({
               </div>
             </motion.div>
 
-            {/* 6. Lama Kerja Sesuai Profesi */}
+            {/* 6. Distribusi Unit Kerja */}
             <motion.div 
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1435,10 +1394,10 @@ export default function DashboardTable({
               <div>
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="text-xs font-bold text-slate-700 flex items-center gap-2">
-                    <Award className="w-4 h-4 text-teal-600" /> Lama Kerja Sesuai Profesi
+                    <Building2 className="w-4 h-4 text-teal-600" /> Distribusi Unit Kerja
                   </h3>
                   <span className="px-2 py-0.5 bg-teal-500/10 border border-teal-500/20 rounded-full text-[10px] font-bold text-teal-600">
-                    {profileStats.total} Responden
+                    {unitCountsChartData.length} Unit
                   </span>
                 </div>
                 
@@ -1447,7 +1406,7 @@ export default function DashboardTable({
                     <PieChart>
                       <Pie
                         isAnimationActive={false}
-                        data={professionChartData}
+                        data={unitCountsChartData}
                         cx="50%"
                         cy="50%"
                         innerRadius={50}
@@ -1455,7 +1414,7 @@ export default function DashboardTable({
                         paddingAngle={3}
                         dataKey="value"
                       >
-                        {professionChartData.map((entry, idx) => (
+                        {unitCountsChartData.map((entry, idx) => (
                           <Cell key={`cell-${idx}`} fill={CHART_COLORS[(idx + 5) % CHART_COLORS.length]} />
                         ))}
                       </Pie>
@@ -1469,12 +1428,12 @@ export default function DashboardTable({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-x-2 sm:gap-x-2.5 gap-y-1.5 mt-4 text-[10px] text-slate-600 border-t border-slate-200/80 pt-3">
-                  {professionChartData.map((item, idx) => (
+                <div className="grid grid-cols-2 gap-x-2 sm:gap-x-2.5 gap-y-1.5 mt-4 text-[10px] text-slate-600 border-t border-slate-200/80 pt-3 max-h-24 overflow-y-auto">
+                  {unitCountsChartData.map((item, idx) => (
                     <div key={item.name} className="flex items-center justify-between gap-1 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: CHART_COLORS[(idx + 5) % CHART_COLORS.length] }}></span>
-                        <span className="font-semibold text-slate-600 whitespace-nowrap" title={item.name}>{item.name}:</span>
+                        <span className="font-semibold text-slate-600 truncate" title={item.name}>{item.name}:</span>
                       </div>
                       <span className="font-bold text-slate-800 shrink-0 whitespace-nowrap tabular-nums pl-1">{item.value} ({item.percentage}%)</span>
                     </div>
@@ -1483,7 +1442,7 @@ export default function DashboardTable({
               </div>
 
               <div className="mt-4 p-3 bg-white border border-slate-150 rounded-xl text-[11px] text-slate-500 leading-relaxed font-medium shadow-sm">
-                {getProfExperienceAnalysis(professionChartData, profileStats.total)}
+                {getUnitDistributionAnalysis(unitCountsChartData, profileStats.total)}
               </div>
             </motion.div>
           </div>

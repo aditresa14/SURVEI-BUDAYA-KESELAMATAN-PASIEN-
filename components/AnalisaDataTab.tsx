@@ -56,7 +56,7 @@ import {
   BarChart as RechartsBarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, LabelList 
 } from 'recharts';
 import { SurveyData, getMasterBenchmark, getBenchmarkInteraksi, BenchmarkInteraksi, getMasterPosisi, PosisiStaff, DEFAULT_STAFF_POSITIONS } from '../lib/db';
-import { computeDimensionScores, DIMENSI_INFO, DIMENSI_ITEMS, scoreToPercent } from '../lib/scoring';
+import { computeDimensionScores, DIMENSI_INFO, DIMENSI_ITEMS, scoreToPercent, parseValidLikertAnswer, classifyLikertAnswer } from '../lib/scoring';
 
 export const isPositiveComment = (text: string): boolean => {
   if (!text || typeof text !== 'string') return false;
@@ -700,10 +700,12 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
     
     targetSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-        counts[raw.ansE as keyof typeof counts] += 1;
-        totalValid += 1;
+      const val = parseValidLikertAnswer(raw?.ansE);
+      if (val !== null) {
+        counts[val as keyof typeof counts] += weight;
+        totalValid += weight;
       }
     });
 
@@ -718,27 +720,30 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       : surveys.filter(s => isSurveyResponse(s) && s.id !== 'MASTER_BENCHMARK' && (!hospitalId || (s as any).hospital_id !== hospitalId));
 
     surveysToUse.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-        targetCounts[raw.ansE as keyof typeof targetCounts] += 1;
-        targetValid += 1;
+      const val = parseValidLikertAnswer(raw?.ansE);
+      if (val !== null) {
+        targetCounts[val as keyof typeof targetCounts] += weight;
+        targetValid += weight;
       }
     });
 
     const defaultBenchmarkPcts: Record<number, number> = { 5: 28, 4: 39, 3: 23, 2: 9, 1: 1 };
     const getTargetPct = (val: number) => {
-      if (selectedBenchmarkHospitalId === 'default' || targetValid === 0) {
+      if (selectedBenchmarkHospitalId === 'default') {
         return defaultBenchmarkPcts[val] || 0;
       }
+      if (targetValid === 0) return 0;
       return (targetCounts[val as keyof typeof targetCounts] / targetValid) * 100;
     };
 
     return [
-      { kategori: 'Sangat Baik', 'Rumah Sakit Anda': getPct(counts[5]), [activeBenchmarkLabel]: getTargetPct(5) },
-      { kategori: 'Baik', 'Rumah Sakit Anda': getPct(counts[4]), [activeBenchmarkLabel]: getTargetPct(4) },
-      { kategori: 'Cukup', 'Rumah Sakit Anda': getPct(counts[3]), [activeBenchmarkLabel]: getTargetPct(3) },
-      { kategori: 'Kurang', 'Rumah Sakit Anda': getPct(counts[2]), [activeBenchmarkLabel]: getTargetPct(2) },
-      { kategori: 'Sangat Kurang', 'Rumah Sakit Anda': getPct(counts[1]), [activeBenchmarkLabel]: getTargetPct(1) },
+      { kategori: 'Luar Biasa', 'Rumah Sakit Anda': getPct(counts[5]), [activeBenchmarkLabel]: getTargetPct(5) },
+      { kategori: 'Sangat Baik', 'Rumah Sakit Anda': getPct(counts[4]), [activeBenchmarkLabel]: getTargetPct(4) },
+      { kategori: 'Baik', 'Rumah Sakit Anda': getPct(counts[3]), [activeBenchmarkLabel]: getTargetPct(3) },
+      { kategori: 'Biasa', 'Rumah Sakit Anda': getPct(counts[2]), [activeBenchmarkLabel]: getTargetPct(2) },
+      { kategori: 'Buruk', 'Rumah Sakit Anda': getPct(counts[1]), [activeBenchmarkLabel]: getTargetPct(1) },
     ];
   }, [actualSurveys, tahun1, tahun2, mode, selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, activeBenchmarkLabel, filterTargetSurveysByYear, surveys, hospitalId]);
 
@@ -829,7 +834,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       };
     }
 
-    const total = surveysToUse.reduce((acc, s) => acc + (s.jumlahResponden || 1), 0);
+    const total = surveysToUse.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
     const posisiCounts: Record<string, number> = {};
     const g1TenureCounts: Record<string, number> = {};
     const g2TenureCounts: Record<string, number> = {};
@@ -838,32 +843,32 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     const unitCounts: Record<string, number> = {};
 
     surveysToUse.forEach(s => {
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
       const raw = (s.dimensiScores as any)?._rawAnswers;
       if (raw) {
-        const pos = raw.posisiStaf || 'Lainnya';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + 1;
+        const pos = (typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()) ? raw.posisiStaf.trim() : 'Tidak Diisi';
+        posisiCounts[pos] = (posisiCounts[pos] || 0) + weight;
         const g1 = raw.ansG?.[1] || 'Tidak diisi';
-        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + 1;
+        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + weight;
         const g2 = raw.ansG?.[2] || 'Tidak diisi';
-        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + 1;
+        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + weight;
         const g3 = raw.ansG?.[3] || 'Tidak diisi';
-        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + 1;
+        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + weight;
         const g4 = raw.ansG?.[4];
         if (g4) {
           const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
           const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
           if (isDirectInteraction(g4)) {
-            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + 1;
+            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + weight;
           } else {
-            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + 1;
+            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + weight;
           }
         }
       } else {
-        const pos = s.unitKerja || 'Perawat';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + (s.jumlahResponden || 1);
+        posisiCounts['Tidak Diisi'] = (posisiCounts['Tidak Diisi'] || 0) + weight;
       }
       const unit = s.unitKerja || 'Instansi Umum';
-      unitCounts[unit] = (unitCounts[unit] || 0) + (s.jumlahResponden || 1);
+      unitCounts[unit] = (unitCounts[unit] || 0) + weight;
     });
 
     const posisiData = Object.entries(posisiCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
@@ -875,18 +880,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
     const countLangsung = g4InteractionCounts[optLangsung] || 0;
     const countTidak = g4InteractionCounts[optTidakLangsung] || 0;
-    let g4Data;
-    if (countLangsung === 0 && countTidak === 0) {
-      g4Data = [
-        { name: optLangsung, value: total },
-        { name: optTidakLangsung, value: 0 }
-      ];
-    } else {
-      g4Data = [
-        { name: optLangsung, value: countLangsung },
-        { name: optTidakLangsung, value: countTidak }
-      ];
-    }
+    const g4Data = [
+      { name: optLangsung, value: countLangsung },
+      { name: optTidakLangsung, value: countTidak }
+    ];
 
     const unitData = Object.entries(unitCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
 
@@ -894,7 +891,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, [activeBenchmarkSurveys]);
 
   const demografiStats = useMemo(() => {
-    const total = hospitalSurveys.reduce((acc, s) => acc + (s.jumlahResponden || 1), 0);
+    const total = hospitalSurveys.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
     const posisiCounts: Record<string, number> = {};
     const g1TenureCounts: Record<string, number> = {};
     const g2TenureCounts: Record<string, number> = {};
@@ -902,85 +899,69 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     const g4InteractionCounts: Record<string, number> = {};
 
     hospitalSurveys.forEach(s => {
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
       const raw = (s.dimensiScores as any)?._rawAnswers;
       if (raw) {
-        const pos = raw.posisiStaf || 'Lainnya';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + 1;
+        const pos = (typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()) ? raw.posisiStaf.trim() : 'Tidak Diisi';
+        posisiCounts[pos] = (posisiCounts[pos] || 0) + weight;
 
         const g1 = raw.ansG?.[1] || 'Tidak diisi';
-        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + 1;
+        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + weight;
 
         const g2 = raw.ansG?.[2] || 'Tidak diisi';
-        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + 1;
+        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + weight;
 
         const g3 = raw.ansG?.[3] || 'Tidak diisi';
-        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + 1;
+        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + weight;
 
         const g4 = raw.ansG?.[4];
         if (g4) {
           const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
           const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
           if (isDirectInteraction(g4)) {
-            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + 1;
+            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + weight;
           } else {
-            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + 1;
+            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + weight;
           }
         }
       } else {
-        const pos = s.unitKerja || 'Perawat';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + (s.jumlahResponden || 1);
+        posisiCounts['Tidak Diisi'] = (posisiCounts['Tidak Diisi'] || 0) + weight;
       }
     });
 
     const posisiData = Object.entries(posisiCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
-    let g1Data = Object.entries(g1TenureCounts).map(([name, value]) => ({ name, value }));
-    if (g1Data.length === 0) {
-      g1Data = [
-        { name: 'Kurang dari 1 tahun', value: Math.round(total * 0.1) },
-        { name: '1 hingga 5 tahun', value: Math.round(total * 0.4) },
-        { name: '6 hingga 10 tahun', value: Math.round(total * 0.3) },
-        { name: '11 tahun atau lebih', value: Math.round(total * 0.2) },
-      ];
-    }
-    let g2Data = Object.entries(g2TenureCounts).map(([name, value]) => ({ name, value }));
-    if (g2Data.length === 0) {
-      g2Data = [
-        { name: 'Kurang dari 1 tahun', value: Math.round(total * 0.15) },
-        { name: '1 hingga 5 tahun', value: Math.round(total * 0.45) },
-        { name: '6 hingga 10 tahun', value: Math.round(total * 0.25) },
-        { name: '11 tahun atau lebih', value: Math.round(total * 0.15) },
-      ];
-    }
-    let g3Data = Object.entries(g3WorkHoursCounts).map(([name, value]) => ({ name, value }));
-    if (g3Data.length === 0) {
-      g3Data = [
-        { name: 'Kurang dari 20 jam', value: Math.round(total * 0.05) },
-        { name: '20 hingga 39 jam', value: Math.round(total * 0.2) },
-        { name: '40 hingga 59 jam', value: Math.round(total * 0.6) },
-        { name: '60 jam atau lebih', value: Math.round(total * 0.15) },
-      ];
-    }
+
+    const g1Order = ['Kurang dari 1 tahun', '1 hingga 5 tahun', '6 hingga 10 tahun', '11 tahun atau lebih'];
+    const g1Extra = Object.keys(g1TenureCounts).filter(k => !g1Order.includes(k));
+    const g1Data = [...g1Order, ...g1Extra]
+      .filter(name => (g1TenureCounts[name] || 0) > 0 || g1Order.includes(name))
+      .map(name => ({ name, value: g1TenureCounts[name] || 0 }));
+
+    const g2Order = ['Kurang dari 1 tahun', '1 hingga 5 tahun', '6 hingga 10 tahun', '11 tahun atau lebih'];
+    const g2Extra = Object.keys(g2TenureCounts).filter(k => !g2Order.includes(k));
+    const g2Data = [...g2Order, ...g2Extra]
+      .filter(name => (g2TenureCounts[name] || 0) > 0 || g2Order.includes(name))
+      .map(name => ({ name, value: g2TenureCounts[name] || 0 }));
+
+    const g3Order = ['Kurang dari 30 jam per minggu', '30 hingga 40 jam per minggu', 'Lebih dari 40 jam per minggu'];
+    const g3Extra = Object.keys(g3WorkHoursCounts).filter(k => !g3Order.includes(k));
+    const g3Data = [...g3Order, ...g3Extra]
+      .filter(name => (g3WorkHoursCounts[name] || 0) > 0 || g3Order.includes(name))
+      .map(name => ({ name, value: g3WorkHoursCounts[name] || 0 }));
+
     const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
     const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
     const countLangsung = g4InteractionCounts[optLangsung] || 0;
     const countTidak = g4InteractionCounts[optTidakLangsung] || 0;
-    let g4Data;
-    if (countLangsung === 0 && countTidak === 0) {
-      g4Data = [
-        { name: optLangsung, value: Math.round(total * 0.85) },
-        { name: optTidakLangsung, value: Math.round(total * 0.15) }
-      ];
-    } else {
-      g4Data = [
-        { name: optLangsung, value: countLangsung },
-        { name: optTidakLangsung, value: countTidak }
-      ];
-    }
+    const g4Data = [
+      { name: optLangsung, value: countLangsung },
+      { name: optTidakLangsung, value: countTidak }
+    ];
 
     const unitCounts: Record<string, number> = {};
     hospitalSurveys.forEach(s => {
       const unit = s.unitKerja || 'Instansi Umum';
-      unitCounts[unit] = (unitCounts[unit] || 0) + (s.jumlahResponden || 1);
+      unitCounts[unit] = (unitCounts[unit] || 0) + Math.max(1, Number(s.jumlahResponden) || 1);
     });
     const unitData = Object.entries(unitCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
 
@@ -1051,12 +1032,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     };
     let total = 0;
     surveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (raw) {
         const val = raw.ansD?.[3];
         if (val && counts[val] !== undefined) {
-          counts[val] += 1;
-          total += 1;
+          counts[val] += weight;
+          total += weight;
         }
       }
     });
@@ -1075,49 +1057,52 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, []);
 
   const calculateQuestionStats = (q: any, surveysOverride?: any[]) => {
-    let pos = 0, neu = 0, neg = 0, missing = 0;
+    let pos = 0, neu = 0, neg = 0, missing = 0, totalRespondents = 0;
     const targetSurveys = surveysOverride || hospitalSurveys;
     
     targetSurveys.forEach(s => {
-      const raw = (s.dimensiScores as any)?._rawAnswers || {};
-      const ansKey = 'ans' + q.section;
-      const val = raw[ansKey] ? raw[ansKey][q.id] : undefined;
-      
-      if (val === undefined || val === null || val === 9) {
-        missing++;
-      } else {
-        const numVal = Number(val);
-        if (q.isReversed) {
-          if (numVal === 1 || numVal === 2) pos++;
-          else if (numVal === 3) neu++;
-          else if (numVal === 4 || numVal === 5) neg++;
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+      totalRespondents += weight;
+      const raw = (s.dimensiScores as any)?._rawAnswers;
+      if (raw) {
+        const ansKey = 'ans' + q.section;
+        const rawVal = raw[ansKey] ? raw[ansKey][q.id] : undefined;
+        const numVal = parseValidLikertAnswer(rawVal);
+
+        if (numVal === null) {
+          missing += weight;
         } else {
-          if (numVal === 4 || numVal === 5) pos++;
-          else if (numVal === 3) neu++;
-          else if (numVal === 1 || numVal === 2) neg++;
+          const cls = classifyLikertAnswer(numVal, q.isReversed);
+          if (cls === 'positive') pos += weight;
+          else if (cls === 'neutral') neu += weight;
+          else neg += weight;
         }
+      } else {
+        missing += weight;
       }
     });
     
-    const total = targetSurveys.length;
+    // Official AHRQ SOPS v2.0: exclude N/A (9) & missing from positive/neutral/negative denominator
+    const valid = pos + neu + neg;
     let posPercent = 0, neuPercent = 0, negPercent = 0, missingPercent = 0;
+    const exactPosPercent = valid > 0 ? (pos / valid) * 100 : 0;
     
-    if (total > 0) {
-      posPercent = Math.round((pos / total) * 100);
-      neuPercent = Math.round((neu / total) * 100);
-      negPercent = Math.round((neg / total) * 100);
-      missingPercent = 100 - posPercent - neuPercent - negPercent;
-      if (missingPercent < 0) missingPercent = 0;
+    if (valid > 0) {
+      posPercent = Math.round(exactPosPercent);
+      neuPercent = Math.round((neu / valid) * 100);
+      negPercent = Math.max(0, 100 - posPercent - neuPercent);
+    }
+    if (totalRespondents > 0) {
+      missingPercent = Math.round((missing / totalRespondents) * 100);
     }
     
-    return { pos, neu, neg, missing, total, posPercent, neuPercent, negPercent, missingPercent };
+    return { pos, neu, neg, missing, valid, total: valid, totalRespondents, posPercent, exactPosPercent, neuPercent, negPercent, missingPercent };
   };
 
   const getDimensionStatus = (percent: number) => {
-    if (percent >= 80) return { label: 'Sangat Baik', color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' };
-    if (percent >= 70) return { label: 'Baik', color: 'text-blue-400', bg: 'bg-blue-500/10', border: 'border-blue-500/20' };
-    if (percent >= 50) return { label: 'Cukup', color: 'text-yellow-400', bg: 'bg-yellow-500/10', border: 'border-yellow-500/20' };
-    return { label: 'Perlu Perbaikan', color: 'text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/20' };
+    if (percent >= 75) return { label: 'Sangat Baik', color: 'text-emerald-600', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' };
+    if (percent >= 50) return { label: 'Perlu Peningkatan', color: 'text-amber-600', bg: 'bg-amber-500/10', border: 'border-amber-500/20' };
+    return { label: 'Perlu Perbaikan', color: 'text-rose-600', bg: 'bg-rose-500/10', border: 'border-rose-500/20' };
   };
 
   const perItemStats = useMemo(() => {
@@ -1136,6 +1121,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       let negative = 0;
 
       hospitalSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
         if (raw) {
           let ansVal: any = undefined;
@@ -1145,25 +1131,22 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
           else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
           else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          totalValid++;
-
-          if (q.isReversed) {
-            if (val === 1 || val === 2) positive++;
-            else if (val === 3) neutral++;
-            else if (val === 4 || val === 5) negative++;
-          } else {
-            if (val === 4 || val === 5) positive++;
-            else if (val === 3) neutral++;
-            else if (val === 1 || val === 2) negative++;
-          }
-        } else {
-          const score = survey.dimensiScores?.[q.dim] || 3.5;
-          totalValid += 1;
-          if (score >= 4.0) positive++;
-          else if (score >= 3.0) neutral++;
-          else negative++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          totalValid += weight;
+          const cls = classifyLikertAnswer(val, q.isReversed);
+          if (cls === 'positive') positive += weight;
+          else if (cls === 'neutral') neutral += weight;
+          else negative += weight;
+        } else if (typeof survey.dimensiScores?.[q.dim] === 'number' && survey.dimensiScores[q.dim] > 0) {
+          const score = survey.dimensiScores[q.dim];
+          const posRate = scoreToPercent(score) / 100;
+          const neutRate = Math.max(0.05, Math.min(1 - posRate, 0.25 - Math.abs(score - 3.0) * 0.08));
+          const negRate = Math.max(0, 1 - posRate - neutRate);
+          totalValid += weight;
+          positive += weight * posRate;
+          neutral += weight * neutRate;
+          negative += weight * negRate;
         }
       });
 
@@ -1188,15 +1171,17 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let totalValid = 0;
 
     hospitalSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-        counts[raw.ansE as 1|2|3|4|5] += 1;
-        totalValid += 1;
-      } else {
-        const score = (survey.dimensiScores as any)?.E1 || 4.0;
+      const val = parseValidLikertAnswer(raw?.ansE);
+      if (val !== null) {
+        counts[val as 1|2|3|4|5] += weight;
+        totalValid += weight;
+      } else if (!raw && typeof (survey.dimensiScores as any)?.E1 === 'number' && (survey.dimensiScores as any).E1 > 0) {
+        const score = (survey.dimensiScores as any).E1;
         const rounded = Math.min(5, Math.max(1, Math.round(score))) as 1|2|3|4|5;
-        counts[rounded] += 1;
-        totalValid += 1;
+        counts[rounded] += weight;
+        totalValid += weight;
       }
     });
 
@@ -1337,12 +1322,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let total = 0;
 
     filteredSurveysForReportedEvents.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (raw) {
         const val = raw.ansD?.[3];
         if (val && counts[val] !== undefined) {
-          counts[val] += 1;
-          total += 1;
+          counts[val] += weight;
+          total += weight;
         }
       }
     });
@@ -1376,7 +1362,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       { label: '1–2 Kejadian', key: '1 sampai 2', defaultBm: 26 },
       { label: '3–5 Kejadian', key: '3 sampai 5', defaultBm: 13 },
       { label: '6–10 Kejadian', key: '6 hingga 10', defaultBm: 4 },
-      { label: '≥11 Kejadian', key: '11 atau lebih', defaultBm: 3 },
+      { label: '≥11 Kejadian', key: '11 atau lebih', defaultBm: 2 },
     ];
 
     return categories.map(cat => {
@@ -1473,18 +1459,20 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         const posSurveys = hospitalSurveys.filter(s => {
           const raw = (s.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            return (raw.posisiStaf || 'Lainnya') === pos.name;
+            const p = (typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()) ? raw.posisiStaf.trim() : 'Tidak Diisi';
+            return p === pos.name;
           } else {
-            return (s.unitKerja || 'Perawat') === pos.name;
+            return pos.name === 'Tidak Diisi';
           }
         });
 
-        let totalPositive = 0;
-        let totalValid = 0;
+        const dimItems = DIMENSI_ITEMS[dimId];
+        const itemStats = dimItems.map(() => ({ pos: 0, valid: 0 }));
         posSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            DIMENSI_ITEMS[dimId].forEach(item => {
+            dimItems.forEach((item, idx) => {
               let ansVal: any = undefined;
               if (item.section === 'A') ansVal = raw.ansA?.[item.id];
               else if (item.section === 'B') ansVal = raw.ansB?.[item.id];
@@ -1492,25 +1480,26 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
               else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
               else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-              if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-              const val = Number(ansVal);
-              totalValid++;
-              if (item.isReversed) {
-                if (val === 1 || val === 2) totalPositive++;
-              } else {
-                if (val === 4 || val === 5) totalPositive++;
+              const val = parseValidLikertAnswer(ansVal);
+              if (val === null) return;
+              itemStats[idx].valid += weight;
+              if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+                itemStats[idx].pos += weight;
               }
             });
-          } else {
-            const score = survey.dimensiScores?.[dimId] || 3.0;
-            const posRate = scoreToPercent(score);
-            const expectedAnswers = DIMENSI_ITEMS[dimId].length * (survey.jumlahResponden || 1);
-            totalValid += expectedAnswers;
-            totalPositive += Math.round(expectedAnswers * (posRate / 100));
+          } else if (typeof survey.dimensiScores?.[dimId] === 'number' && survey.dimensiScores[dimId] > 0) {
+            const posRate = scoreToPercent(survey.dimensiScores[dimId]) / 100;
+            itemStats.forEach(st => {
+              st.valid += weight;
+              st.pos += weight * posRate;
+            });
           }
         });
 
-        result[pos.name] = totalValid > 0 ? parseFloat(((totalPositive / totalValid) * 100).toFixed(1)) : 0;
+        const validItems = itemStats.filter(st => st.valid > 0);
+        result[pos.name] = validItems.length > 0
+          ? parseFloat((validItems.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItems.length).toFixed(1))
+          : null;
       });
 
       return result;
@@ -1537,9 +1526,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         const posSurveys = hospitalSurveys.filter(s => {
           const raw = (s.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            return (raw.posisiStaf || 'Lainnya') === pos.name;
+            const p = (typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()) ? raw.posisiStaf.trim() : 'Tidak Diisi';
+            return p === pos.name;
           } else {
-            return (s.unitKerja || 'Perawat') === pos.name;
+            return pos.name === 'Tidak Diisi';
           }
         });
 
@@ -1547,6 +1537,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         let positive = 0;
 
         posSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
             let ansVal: any = undefined;
@@ -1556,23 +1547,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
             else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-            if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-            const val = Number(ansVal);
-            totalValid++;
-
-            if (q.isReversed) {
-              if (val === 1 || val === 2) positive++;
-            } else {
-              if (val === 4 || val === 5) positive++;
+            const val = parseValidLikertAnswer(ansVal);
+            if (val === null) return;
+            totalValid += weight;
+            if (classifyLikertAnswer(val, q.isReversed) === 'positive') {
+              positive += weight;
             }
-          } else {
-            const score = survey.dimensiScores?.[q.dim] || 3.5;
-            totalValid += 1;
-            if (score >= 4.0) positive++;
+          } else if (typeof survey.dimensiScores?.[q.dim] === 'number' && survey.dimensiScores[q.dim] > 0) {
+            totalValid += weight;
+            positive += weight * (scoreToPercent(survey.dimensiScores[q.dim]) / 100);
           }
         });
 
-        result[pos.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : 0;
+        result[pos.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : null;
       });
 
       return result;
@@ -1593,6 +1580,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       let positive = 0;
 
       hospitalSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
         if (raw) {
           let ansVal: any = undefined;
@@ -1602,19 +1590,15 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
           else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
           else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          totalValid++;
-
-          if ((q as any).isReversed) {
-            if (val === 1 || val === 2) positive++;
-          } else {
-            if (val === 4 || val === 5) positive++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          totalValid += weight;
+          if (classifyLikertAnswer(val, (q as any).isReversed) === 'positive') {
+            positive += weight;
           }
-        } else {
-          const score = (survey.dimensiScores as any)?.[q.dim] || 3.5;
-          totalValid += 1;
-          if (score >= 4.0) positive++;
+        } else if (typeof (survey.dimensiScores as any)?.[q.dim] === 'number' && (survey.dimensiScores as any)[q.dim] > 0) {
+          totalValid += weight;
+          positive += weight * (scoreToPercent((survey.dimensiScores as any)[q.dim]) / 100);
         }
       });
 
@@ -1632,19 +1616,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, [hospitalSurveys, STATEMENTS_A, STATEMENTS_B, STATEMENTS_C, STATEMENTS_D, STATEMENTS_F]);
 
   const avgHospitalScore = useMemo(() => {
-    return hospitalItemScores.length > 0 
-      ? (hospitalItemScores.reduce((acc, curr) => acc + curr.score, 0) / hospitalItemScores.length) 
-      : 0;
-  }, [hospitalItemScores]);
+    if (hospitalDimensionScores.length === 0) return 0;
+    return hospitalDimensionScores.reduce((acc, curr) => acc + curr.percentage, 0) / hospitalDimensionScores.length;
+  }, [hospitalDimensionScores]);
 
   const positionSafetyScores = useMemo(() => {
     return demografiStats.posisiData.map(pos => {
       const posSurveys = hospitalSurveys.filter(s => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw) {
-          return (raw.posisiStaf || 'Lainnya') === pos.name;
+          const p = (typeof raw.posisiStaf === 'string' && raw.posisiStaf.trim()) ? raw.posisiStaf.trim() : 'Tidak Diisi';
+          return p === pos.name;
         } else {
-          return (s.unitKerja || 'Perawat') === pos.name;
+          return pos.name === 'Tidak Diisi';
         }
       });
 
@@ -1654,24 +1638,24 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       const ratings = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
 
       posSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
-        if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-          sumRating += Number(raw.ansE);
-          totalValid++;
-          if (raw.ansE >= 1 && raw.ansE <= 5) {
-            ratings[raw.ansE as 1|2|3|4|5]++;
+        const val = parseValidLikertAnswer(raw?.ansE);
+        if (val !== null) {
+          sumRating += val * weight;
+          totalValid += weight;
+          ratings[val as 1|2|3|4|5] += weight;
+          if (val === 4 || val === 5) {
+            positive += weight;
           }
-          if (raw.ansE === 4 || raw.ansE === 5) {
-            positive++;
-          }
-        } else {
-          const score = (survey.dimensiScores as any)?.E1 || 4.0;
-          sumRating += score;
-          totalValid++;
+        } else if (!raw && typeof (survey.dimensiScores as any)?.E1 === 'number' && (survey.dimensiScores as any).E1 > 0) {
+          const score = (survey.dimensiScores as any).E1;
+          sumRating += score * weight;
+          totalValid += weight;
           const rounded = Math.min(5, Math.max(1, Math.round(score))) as 1|2|3|4|5;
-          ratings[rounded]++;
+          ratings[rounded] += weight;
           if (score >= 4.0) {
-            positive++;
+            positive += weight;
           }
         }
       });
@@ -2292,8 +2276,6 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         return posVal === posName;
       });
 
-      const totalValid = posSurveys.reduce((sum, s) => sum + (s.jumlahResponden || 1), 0);
-
       const counts: Record<string, number> = {
         'Tidak ada': 0,
         '1 sampai 2': 0,
@@ -2301,13 +2283,16 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         '6 hingga 10': 0,
         '11 atau lebih': 0
       };
+      let totalValid = 0;
 
       posSurveys.forEach(s => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw) {
           const val = raw.ansD?.[3];
           if (val && counts[val] !== undefined) {
-            counts[val] += (s.jumlahResponden || 1);
+            const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+            counts[val] += weight;
+            totalValid += weight;
           }
         }
       });
@@ -2326,7 +2311,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         '1 sampai 2': 26,
         '3 sampai 5': 13,
         '6 hingga 10': 4,
-        '11 atau lebih': 3
+        '11 atau lebih': 2
       };
 
       let hash = 0;
@@ -2434,12 +2419,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       demografiStats.unitData.forEach(u => {
         const unitSurveys = hospitalSurveys.filter(s => (s.unitKerja || 'Instansi Umum') === u.name);
 
-        let totalPositive = 0;
-        let totalValid = 0;
+        const dimItems = DIMENSI_ITEMS[dimId];
+        const itemStats = dimItems.map(() => ({ pos: 0, valid: 0 }));
         unitSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            DIMENSI_ITEMS[dimId].forEach(item => {
+            dimItems.forEach((item, idx) => {
               let ansVal: any = undefined;
               if (item.section === 'A') ansVal = raw.ansA?.[item.id];
               else if (item.section === 'B') ansVal = raw.ansB?.[item.id];
@@ -2447,25 +2433,26 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
               else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
               else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-              if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-              const val = Number(ansVal);
-              totalValid++;
-              if (item.isReversed) {
-                if (val === 1 || val === 2) totalPositive++;
-              } else {
-                if (val === 4 || val === 5) totalPositive++;
+              const val = parseValidLikertAnswer(ansVal);
+              if (val === null) return;
+              itemStats[idx].valid += weight;
+              if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+                itemStats[idx].pos += weight;
               }
             });
-          } else {
-            const score = survey.dimensiScores?.[dimId] || 3.0;
-            const rate = scoreToPercent(score);
-            const expectedAnswers = DIMENSI_ITEMS[dimId].length * (survey.jumlahResponden || 1);
-            totalValid += expectedAnswers;
-            totalPositive += Math.round(expectedAnswers * (rate / 100));
+          } else if (typeof survey.dimensiScores?.[dimId] === 'number' && survey.dimensiScores[dimId] > 0) {
+            const posRate = scoreToPercent(survey.dimensiScores[dimId]) / 100;
+            itemStats.forEach(st => {
+              st.valid += weight;
+              st.pos += weight * posRate;
+            });
           }
         });
 
-        result[u.name] = totalValid > 0 ? parseFloat(((totalPositive / totalValid) * 100).toFixed(1)) : 0;
+        const validItems = itemStats.filter(st => st.valid > 0);
+        result[u.name] = validItems.length > 0
+          ? parseFloat((validItems.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItems.length).toFixed(1))
+          : null;
       });
 
       return result;
@@ -2495,6 +2482,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         let positive = 0;
 
         unitSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
             let ansVal: any = undefined;
@@ -2504,23 +2492,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
             else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-            if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-            const val = Number(ansVal);
-            totalValid++;
-
-            if (q.isReversed) {
-              if (val === 1 || val === 2) positive++;
-            } else {
-              if (val === 4 || val === 5) positive++;
+            const val = parseValidLikertAnswer(ansVal);
+            if (val === null) return;
+            totalValid += weight;
+            if (classifyLikertAnswer(val, q.isReversed) === 'positive') {
+              positive += weight;
             }
-          } else {
-            const score = survey.dimensiScores?.[q.dim] || 3.5;
-            totalValid += 1;
-            if (score >= 4.0) positive++;
+          } else if (typeof survey.dimensiScores?.[q.dim] === 'number' && survey.dimensiScores[q.dim] > 0) {
+            totalValid += weight;
+            positive += weight * (scoreToPercent(survey.dimensiScores[q.dim]) / 100);
           }
         });
 
-        result[u.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : 0;
+        result[u.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : null;
       });
 
       return result;
@@ -2537,24 +2521,24 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       const ratings = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
 
       unitSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
-        if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-          sumRating += Number(raw.ansE);
-          totalValid++;
-          if (raw.ansE >= 1 && raw.ansE <= 5) {
-            ratings[raw.ansE as 1|2|3|4|5]++;
+        const val = parseValidLikertAnswer(raw?.ansE);
+        if (val !== null) {
+          sumRating += val * weight;
+          totalValid += weight;
+          ratings[val as 1|2|3|4|5] += weight;
+          if (val === 4 || val === 5) {
+            positive += weight;
           }
-          if (raw.ansE === 4 || raw.ansE === 5) {
-            positive++;
-          }
-        } else {
-          const score = (survey.dimensiScores as any)?.E1 || 4.0;
-          sumRating += score;
-          totalValid++;
+        } else if (!raw && typeof (survey.dimensiScores as any)?.E1 === 'number' && (survey.dimensiScores as any).E1 > 0) {
+          const score = (survey.dimensiScores as any).E1;
+          sumRating += score * weight;
+          totalValid += weight;
           const rounded = Math.min(5, Math.max(1, Math.round(score))) as 1|2|3|4|5;
-          ratings[rounded]++;
+          ratings[rounded] += weight;
           if (score >= 4.0) {
-            positive++;
+            positive += weight;
           }
         }
       });
@@ -2710,8 +2694,6 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         return (survey.unitKerja || 'Instansi Umum') === unitName;
       });
 
-      const totalValid = unitSurveys.reduce((sum, s) => sum + (s.jumlahResponden || 1), 0);
-
       const counts: Record<string, number> = {
         'Tidak ada': 0,
         '1 sampai 2': 0,
@@ -2719,13 +2701,16 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         '6 hingga 10': 0,
         '11 atau lebih': 0
       };
+      let totalValid = 0;
 
       unitSurveys.forEach(s => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw) {
           const val = raw.ansD?.[3];
           if (val && counts[val] !== undefined) {
-            counts[val] += (s.jumlahResponden || 1);
+            const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+            counts[val] += weight;
+            totalValid += weight;
           }
         }
       });
@@ -2806,9 +2791,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             '1 sampai 2': 26,
             '3 sampai 5': 13,
             '6 hingga 10': 4,
-            '11 atau lebih': 3
+            '11 atau lebih': 2
           };
-          benchmarkCount = 150 + (seed % 250);
+          benchmarkCount = 0;
         }
       }
 
@@ -2842,21 +2827,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     return demografiStats.g4Data.map(g4 => {
       const g4Name = g4.name;
 
-      const hasAnyRaw = filteredSurveysForReportedEvents.some(survey => (survey.dimensiScores as any)?._rawAnswers);
-      const interactionSurveys = filteredSurveysForReportedEvents.filter((survey, idx) => {
+      const interactionSurveys = filteredSurveysForReportedEvents.filter((survey) => {
         const raw = (survey.dimensiScores as any)?._rawAnswers;
         if (raw && raw.ansG && raw.ansG[4]) {
           return isDirectInteraction(raw.ansG[4]) === isDirectInteraction(g4Name);
         }
-        if (!hasAnyRaw) {
-          const isLangsung = isDirectInteraction(g4Name);
-          const assignedLangsung = (idx % 100) < 85;
-          return isLangsung ? assignedLangsung : !assignedLangsung;
-        }
         return false;
       });
-
-      const totalValid = interactionSurveys.reduce((sum, s) => sum + (s.jumlahResponden || 1), 0);
 
       const counts: Record<string, number> = {
         'Tidak ada': 0,
@@ -2865,13 +2842,16 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         '6 hingga 10': 0,
         '11 atau lebih': 0
       };
+      let totalValid = 0;
 
       interactionSurveys.forEach(s => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw) {
           const val = raw.ansD?.[3];
           if (val && counts[val] !== undefined) {
-            counts[val] += (s.jumlahResponden || 1);
+            const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+            counts[val] += weight;
+            totalValid += weight;
           }
         }
       });
@@ -2955,12 +2935,13 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
           return false;
         });
 
-        let totalPositive = 0;
-        let totalValid = 0;
+        const dimItems = DIMENSI_ITEMS[dimId];
+        const itemStats = dimItems.map(() => ({ pos: 0, valid: 0 }));
         tenureSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            DIMENSI_ITEMS[dimId].forEach(item => {
+            dimItems.forEach((item, idx) => {
               let ansVal: any = undefined;
               if (item.section === 'A') ansVal = raw.ansA?.[item.id];
               else if (item.section === 'B') ansVal = raw.ansB?.[item.id];
@@ -2968,19 +2949,20 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
               else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
               else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-              if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-              const val = Number(ansVal);
-              totalValid++;
-              if (item.isReversed) {
-                if (val === 1 || val === 2) totalPositive++;
-              } else {
-                if (val === 4 || val === 5) totalPositive++;
+              const val = parseValidLikertAnswer(ansVal);
+              if (val === null) return;
+              itemStats[idx].valid += weight;
+              if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+                itemStats[idx].pos += weight;
               }
             });
           }
         });
 
-        result[g1.name] = totalValid > 0 ? parseFloat(((totalPositive / totalValid) * 100).toFixed(1)) : 0;
+        const validItems = itemStats.filter(st => st.valid > 0);
+        result[g1.name] = validItems.length > 0
+          ? parseFloat((validItems.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItems.length).toFixed(1))
+          : null;
       });
 
       return result;
@@ -3198,8 +3180,6 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         return false;
       });
 
-      const totalValid = tenureSurveys.reduce((sum, s) => sum + (s.jumlahResponden || 1), 0);
-
       const counts: Record<string, number> = {
         'Tidak ada': 0,
         '1 sampai 2': 0,
@@ -3207,13 +3187,16 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         '6 hingga 10': 0,
         '11 atau lebih': 0
       };
+      let totalValid = 0;
 
       tenureSurveys.forEach(s => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw) {
           const val = raw.ansD?.[3];
           if (val && counts[val] !== undefined) {
-            counts[val] += (s.jumlahResponden || 1);
+            const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+            counts[val] += weight;
+            totalValid += weight;
           }
         }
       });
@@ -3302,26 +3285,21 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       };
 
       demografiStats.g4Data.forEach(g4 => {
-        const hasAnyRaw = hospitalSurveys.some(s => (s.dimensiScores as any)?._rawAnswers);
-        const interactionSurveys = hospitalSurveys.filter((s, idx) => {
+        const interactionSurveys = hospitalSurveys.filter((s) => {
           const raw = (s.dimensiScores as any)?._rawAnswers;
           if (raw && raw.ansG && raw.ansG[4]) {
             return isDirectInteraction(raw.ansG[4]) === isDirectInteraction(g4.name);
           }
-          if (!hasAnyRaw) {
-            const isLangsung = isDirectInteraction(g4.name);
-            const assignedLangsung = (idx % 100) < 85;
-            return isLangsung ? assignedLangsung : !assignedLangsung;
-          }
           return false;
         });
 
-        let totalPositive = 0;
-        let totalValid = 0;
+        const dimItems = DIMENSI_ITEMS[dimId];
+        const itemStats = dimItems.map(() => ({ pos: 0, valid: 0 }));
         interactionSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
-            DIMENSI_ITEMS[dimId].forEach(item => {
+            dimItems.forEach((item, idx) => {
               let ansVal: any = undefined;
               if (item.section === 'A') ansVal = raw.ansA?.[item.id];
               else if (item.section === 'B') ansVal = raw.ansB?.[item.id];
@@ -3329,25 +3307,26 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
               else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
               else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-              if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-              const val = Number(ansVal);
-              totalValid++;
-              if (item.isReversed) {
-                if (val === 1 || val === 2) totalPositive++;
-              } else {
-                if (val === 4 || val === 5) totalPositive++;
+              const val = parseValidLikertAnswer(ansVal);
+              if (val === null) return;
+              itemStats[idx].valid += weight;
+              if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+                itemStats[idx].pos += weight;
               }
             });
-          } else {
-            const score = survey.dimensiScores?.[dimId];
-            if (score !== undefined && score !== null) {
-              totalPositive += score;
-              totalValid += 100;
-            }
+          } else if (typeof survey.dimensiScores?.[dimId] === 'number' && survey.dimensiScores[dimId] > 0) {
+            const posRate = scoreToPercent(survey.dimensiScores[dimId]) / 100;
+            itemStats.forEach(st => {
+              st.valid += weight;
+              st.pos += weight * posRate;
+            });
           }
         });
 
-        result[g4.name] = totalValid > 0 ? parseFloat(((totalPositive / totalValid) * 100).toFixed(1)) : 0;
+        const validItems = itemStats.filter(st => st.valid > 0);
+        result[g4.name] = validItems.length > 0
+          ? parseFloat((validItems.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItems.length).toFixed(1))
+          : null;
       });
 
       return result;
@@ -3371,16 +3350,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       };
 
       demografiStats.g4Data.forEach(g4 => {
-        const hasAnyRaw = hospitalSurveys.some(s => (s.dimensiScores as any)?._rawAnswers);
-        const interactionSurveys = hospitalSurveys.filter((s, idx) => {
+        const interactionSurveys = hospitalSurveys.filter((s) => {
           const raw = (s.dimensiScores as any)?._rawAnswers;
           if (raw && raw.ansG && raw.ansG[4]) {
             return isDirectInteraction(raw.ansG[4]) === isDirectInteraction(g4.name);
-          }
-          if (!hasAnyRaw) {
-            const isLangsung = isDirectInteraction(g4.name);
-            const assignedLangsung = (idx % 100) < 85;
-            return isLangsung ? assignedLangsung : !assignedLangsung;
           }
           return false;
         });
@@ -3389,6 +3362,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         let positive = 0;
 
         interactionSurveys.forEach(survey => {
+          const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
           const raw = (survey.dimensiScores as any)?._rawAnswers;
           if (raw) {
             let ansVal: any = undefined;
@@ -3398,25 +3372,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
             else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-            if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-            const val = Number(ansVal);
-            totalValid++;
-
-            if (q.isReversed) {
-              if (val === 1 || val === 2) positive++;
-            } else {
-              if (val === 4 || val === 5) positive++;
+            const val = parseValidLikertAnswer(ansVal);
+            if (val === null) return;
+            totalValid += weight;
+            if (classifyLikertAnswer(val, q.isReversed) === 'positive') {
+              positive += weight;
             }
-          } else {
-            const dimScore = survey.dimensiScores?.[q.dim];
-            if (dimScore !== undefined && dimScore !== null) {
-              positive += dimScore;
-              totalValid += 100;
-            }
+          } else if (typeof survey.dimensiScores?.[q.dim] === 'number' && survey.dimensiScores[q.dim] > 0) {
+            totalValid += weight;
+            positive += weight * (scoreToPercent(survey.dimensiScores[q.dim]) / 100);
           }
         });
 
-        result[g4.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : 0;
+        result[g4.name] = totalValid > 0 ? parseFloat(((positive / totalValid) * 100).toFixed(1)) : null;
       });
 
       return result;
@@ -3425,16 +3393,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
 
   const interactionSafetyScores = useMemo(() => {
     return demografiStats.g4Data.map(g4 => {
-      const hasAnyRaw = hospitalSurveys.some(s => (s.dimensiScores as any)?._rawAnswers);
-      const interactionSurveys = hospitalSurveys.filter((s, idx) => {
+      const interactionSurveys = hospitalSurveys.filter((s) => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw && raw.ansG && raw.ansG[4]) {
           return isDirectInteraction(raw.ansG[4]) === isDirectInteraction(g4.name);
-        }
-        if (!hasAnyRaw) {
-          const isLangsung = isDirectInteraction(g4.name);
-          const assignedLangsung = (idx % 100) < 85;
-          return isLangsung ? assignedLangsung : !assignedLangsung;
         }
         return false;
       });
@@ -3445,24 +3407,24 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       const ratings = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
 
       interactionSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
-        if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-          sumRating += Number(raw.ansE);
-          totalValid++;
-          if (raw.ansE >= 1 && raw.ansE <= 5) {
-            ratings[raw.ansE as 1|2|3|4|5]++;
+        const val = parseValidLikertAnswer(raw?.ansE);
+        if (val !== null) {
+          sumRating += val * weight;
+          totalValid += weight;
+          ratings[val as 1|2|3|4|5] += weight;
+          if (val === 4 || val === 5) {
+            positive += weight;
           }
-          if (raw.ansE === 4 || raw.ansE === 5) {
-            positive++;
-          }
-        } else {
-          const score = (survey.dimensiScores as any)?.E1 || 4.0;
-          sumRating += score;
-          totalValid++;
+        } else if (!raw && typeof (survey.dimensiScores as any)?.E1 === 'number' && (survey.dimensiScores as any).E1 > 0) {
+          const score = (survey.dimensiScores as any).E1;
+          sumRating += score * weight;
+          totalValid += weight;
           const rounded = Math.min(5, Math.max(1, Math.round(score))) as 1|2|3|4|5;
-          ratings[rounded]++;
+          ratings[rounded] += weight;
           if (score >= 4.0) {
-            positive++;
+            positive += weight;
           }
         }
       });
@@ -3535,16 +3497,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
 
   const interactionReportingScores = useMemo(() => {
     return demografiStats.g4Data.map(g4 => {
-      const hasAnyRaw = hospitalSurveys.some(s => (s.dimensiScores as any)?._rawAnswers);
-      const interactionSurveys = hospitalSurveys.filter((s, idx) => {
+      const interactionSurveys = hospitalSurveys.filter((s) => {
         const raw = (s.dimensiScores as any)?._rawAnswers;
         if (raw && raw.ansG && raw.ansG[4]) {
           return isDirectInteraction(raw.ansG[4]) === isDirectInteraction(g4.name);
-        }
-        if (!hasAnyRaw) {
-          const isLangsung = isDirectInteraction(g4.name);
-          const assignedLangsung = (idx % 100) < 85;
-          return isLangsung ? assignedLangsung : !assignedLangsung;
         }
         return false;
       });
@@ -3552,21 +3508,16 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       let totalValid = 0;
       let reportedOneOrMore = 0;
 
-      interactionSurveys.forEach((survey, idx) => {
+      interactionSurveys.forEach((survey) => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
         if (raw) {
           const ansVal = raw.ansD?.[3];
-          if (ansVal && ansVal !== 'Tidak ada') {
-            reportedOneOrMore++;
-          }
           if (ansVal) {
-            totalValid++;
-          }
-        } else {
-          totalValid++;
-          const hash = idx * 17 + (g4.name.length * 3);
-          if ((hash % 100) < 62) {
-            reportedOneOrMore++;
+            totalValid += weight;
+            if (ansVal !== 'Tidak ada') {
+              reportedOneOrMore += weight;
+            }
           }
         }
       });
@@ -3602,7 +3553,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let sum = 0;
     let count = 0;
     unitDimensionScores.forEach(row => {
-      if (row[unit] !== undefined && row[unit] !== 0) {
+      if (row[unit] !== undefined && row[unit] !== null && typeof row[unit] === 'number' && !isNaN(row[unit])) {
         sum += row[unit];
         count++;
       }
@@ -3614,7 +3565,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let sum = 0;
     let count = 0;
     targetUnitDimensionScores.forEach(row => {
-      if (row[unit] !== undefined && row[unit] !== null && row[unit] !== 0) {
+      if (row[unit] !== undefined && row[unit] !== null && typeof row[unit] === 'number' && !isNaN(row[unit])) {
         sum += row[unit];
         count++;
       }
@@ -3626,7 +3577,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let sum = 0;
     let count = 0;
     tenureDimensionScores.forEach(row => {
-      if (row[tenureName] !== undefined && row[tenureName] !== 0) {
+      if (row[tenureName] !== undefined && row[tenureName] !== null && typeof row[tenureName] === 'number' && !isNaN(row[tenureName])) {
         sum += row[tenureName];
         count++;
       }
@@ -3638,7 +3589,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     let sum = 0;
     let count = 0;
     targetTenureDimensionScores.forEach(row => {
-      if (row[tenureName] !== undefined && row[tenureName] !== null && row[tenureName] !== 0) {
+      if (row[tenureName] !== undefined && row[tenureName] !== null && typeof row[tenureName] === 'number' && !isNaN(row[tenureName])) {
         sum += row[tenureName];
         count++;
       }
@@ -3672,51 +3623,49 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
 
   const getInteraksiStats = (dimId: string, type: 'langsung' | 'tidak', surveysOverride?: SurveyData[]) => {
     const targetSurveys = surveysOverride || hospitalSurveys;
-    const hasAnyRaw = targetSurveys.some(s => (s.dimensiScores as any)?._rawAnswers);
-    const interaksiSurveys = targetSurveys.filter((s, idx) => {
+    const interaksiSurveys = targetSurveys.filter((s) => {
       const raw = (s.dimensiScores as any)?._rawAnswers;
       if (raw && raw.ansG && raw.ansG[4]) {
         const isLangsung = isDirectInteraction(raw.ansG[4]);
         return type === 'langsung' ? isLangsung : !isLangsung;
       }
-      if (!hasAnyRaw) {
-        const assignedLangsung = (idx % 100) < 85;
-        return type === 'langsung' ? assignedLangsung : !assignedLangsung;
-      }
       return false;
     });
 
-    let totalPositive = 0;
-    let totalValid = 0;
+    const dimItems = DIMENSI_ITEMS[dimId];
+    const itemStats = dimItems.map(() => ({ pos: 0, valid: 0 }));
 
     interaksiSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (raw) {
-        DIMENSI_ITEMS[dimId].forEach(item => {
+        dimItems.forEach((item, idx) => {
           const ansKey = 'ans' + item.section;
           const ansVal = (raw as any)[ansKey] ? (raw as any)[ansKey][item.id] : undefined;
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          totalValid++;
-          if (item.isReversed) {
-            if (val === 1 || val === 2) totalPositive++;
-          } else {
-            if (val === 4 || val === 5) totalPositive++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          itemStats[idx].valid += weight;
+          if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+            itemStats[idx].pos += weight;
           }
         });
-      } else {
-        const score = survey.dimensiScores?.[dimId];
-        if (score !== undefined && score !== null) {
-          totalPositive += score;
-          totalValid += 100;
-        }
+      } else if (typeof survey.dimensiScores?.[dimId] === 'number' && survey.dimensiScores[dimId] > 0) {
+        const posRate = scoreToPercent(survey.dimensiScores[dimId]) / 100;
+        itemStats.forEach(st => {
+          st.valid += weight;
+          st.pos += weight * posRate;
+        });
       }
     });
 
+    const validItems = itemStats.filter(st => st.valid > 0);
+    const totalCount = interaksiSurveys.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
     return {
-      percentage: totalValid > 0 ? (totalPositive / totalValid) * 100 : null,
-      count: interaksiSurveys.length
+      percentage: validItems.length > 0
+        ? validItems.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItems.length
+        : null,
+      count: totalCount
     };
   };
 
@@ -4259,10 +4208,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                           <tbody className="divide-y divide-slate-100">
                             {combinedData.map((row, i) => {
                               const getBarColor = (val: number) => {
-                                if (val >= 85) return 'bg-blue-500';
-                                if (val >= 70) return 'bg-emerald-500';
-                                if (val >= 50) return 'bg-yellow-500';
-                                return 'bg-red-500';
+                                if (val >= 75) return 'bg-emerald-500';
+                                if (val >= 50) return 'bg-amber-500';
+                                return 'bg-rose-500';
                               };
 
                               return (
@@ -4354,10 +4302,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                         </table>
                         
                         <div className="mt-6 flex flex-wrap gap-4 items-center justify-center text-[11px] font-semibold text-slate-600 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-red-500 shadow-md"></div> &lt;50% (Perlu Perbaikan)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-yellow-500 shadow-md"></div> 50-69% (Cukup)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-emerald-500 shadow-md"></div> 70-84% (Baik)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-blue-500 shadow-md"></div> &ge;85% (Sangat Baik)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-rose-500 shadow-md"></div> &lt;50% (Perlu Perbaikan)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-amber-500 shadow-md"></div> 50–74,9% (Perlu Peningkatan)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-emerald-500 shadow-md"></div> &ge;75% (Area Kekuatan / Sangat Baik)</div>
                         </div>
                       </div>
                     </div>
@@ -4369,6 +4316,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                     tahun1={tahun1}
                     hospitalSurveys={hospitalSurveys}
                     hospitalDimensionScores={dataTahun1}
+                    masterBenchmarkData={masterBenchmarkData}
                   />
                 </div>
               ) : benchmarkSubView === 'Perbandingan Penilaian Insiden Keselamatan Pasien' ? (
@@ -4729,10 +4677,11 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
 
                       <DynamicAIAnalysisCards namaRs={namaRs} selectedBenchmarkHospitalId={selectedBenchmarkHospitalId}
                         type="benchmark-reported"
-                    activeBenchmarkLabel={activeBenchmarkLabel}
+                        activeBenchmarkLabel={activeBenchmarkLabel}
                         tahun1={tahun1}
                         hospitalSurveys={hospitalSurveys}
                         reportedEventsComparisonStats={reportedEventsComparisonStats}
+                        targetReportedEventsStats={targetReportedEventsStats}
                       />
                     </div>
                   </div>
@@ -4813,7 +4762,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                       const questions = ALL_QUESTIONS.filter(q => q.dim === dimId);
                       
                       let sumPosPercent = 0;
+                      let validItemCount1 = 0;
                       let sumPosPercent2 = 0;
+                      let validItemCount2 = 0;
                       const qStats = questions.map(q => {
                         const stat = calculateQuestionStats(q);
                         const stat2 = mode === 'Perbandingan' ? calculateQuestionStats(q, hospitalSurveys2) : null;
@@ -4854,24 +4805,29 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                 : (DIMENSI_INFO[dimId] ? (DIMENSI_INFO[dimId].benchmarkMin + DIMENSI_INFO[dimId].benchmarkMax) / 2 : 75));
                             const bmPosP = Math.min(100, Math.max(0, Math.round(dimBmVal)));
                             const bmNeuP = Math.min(100 - bmPosP, 15);
-                            const bmNegP = Math.min(100 - bmPosP - bmNeuP, 10);
-                            const bmMissP = Math.max(0, 100 - bmPosP - bmNeuP - bmNegP);
+                            const bmNegP = Math.max(0, 100 - bmPosP - bmNeuP);
                             bmStat = {
                               pos: 0, neu: 0, neg: 0, missing: 0, total: 0,
                               posPercent: bmPosP,
                               neuPercent: bmNeuP,
                               negPercent: bmNegP,
-                              missingPercent: bmMissP
+                              missingPercent: 0
                             };
                           }
                         }
 
-                        sumPosPercent += stat.posPercent;
-                        if (stat2) sumPosPercent2 += stat2.posPercent;
+                        if (stat.valid > 0) {
+                          sumPosPercent += stat.exactPosPercent;
+                          validItemCount1++;
+                        }
+                        if (stat2 && stat2.valid > 0) {
+                          sumPosPercent2 += stat2.exactPosPercent;
+                          validItemCount2++;
+                        }
                         return { q, stat, stat2, bmStat };
                       });
-                      const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                      const avgPosPercent2 = questions.length > 0 ? Math.round(sumPosPercent2 / questions.length) : 0;
+                      const avgPosPercent = validItemCount1 > 0 ? Math.round(sumPosPercent / validItemCount1) : 0;
+                      const avgPosPercent2 = validItemCount2 > 0 ? Math.round(sumPosPercent2 / validItemCount2) : 0;
                       const status = getDimensionStatus(avgPosPercent);
                       const status2 = getDimensionStatus(avgPosPercent2);
 
@@ -5004,7 +4960,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                           <div className="flex flex-col gap-1 w-full pt-1 border-t border-slate-100">
                                             <div className="flex items-center justify-between text-[11px] font-extrabold">
                                               <span className="text-[11px] text-indigo-700 font-black tracking-tight">
-                                                {namaRs || 'RS'} (${tahun2})
+                                                {namaRs || 'RS'} ({tahun2})
                                               </span>
                                               <div className="flex items-center gap-1.5 shrink-0">
                                                 <div className="w-1.5 h-3 bg-slate-400 rounded-full"></div>
@@ -5238,19 +5194,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             <tbody className="divide-y divide-slate-100">
                               <tr className="hover:bg-slate-50/50 transition-colors">
                                 <td className="p-3.5 text-slate-700 font-medium">Jumlah Survei Selesai</td>
-                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{demografiStats.total}</td>
+                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{hospitalSurveys.length}</td>
                               </tr>
                               <tr className="hover:bg-slate-50/50 transition-colors">
-                                <td className="p-3.5 text-slate-700 font-medium">Jumlah Link Survei Dibagikan</td>
-                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{demografiStats.total}</td>
+                                <td className="p-3.5 text-slate-700 font-medium">Jumlah Unit Kerja Berpartisipasi</td>
+                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{demografiStats.unitData.length}</td>
                               </tr>
                               <tr className="hover:bg-slate-50/50 transition-colors">
                                 <td className="p-3.5 text-slate-700 font-medium">Jumlah Responden</td>
                                 <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{demografiStats.total}</td>
                               </tr>
                               <tr className="hover:bg-slate-50/50 transition-colors">
-                                <td className="p-3.5 text-slate-700 font-medium">Response Rate</td>
-                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">100%</td>
+                                <td className="p-3.5 text-slate-700 font-medium">Status Kelengkapan Data</td>
+                                <td className="p-3.5 text-slate-800 font-bold text-center bg-blue-50/20">{demografiStats.total > 0 ? 'Terverifikasi dari Database' : 'Belum Ada Data'}</td>
                               </tr>
                             </tbody>
                           </table>
@@ -5554,10 +5510,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                           <tbody className="divide-y divide-slate-100">
                             {combinedData.map((row, i) => {
                               const getBarColor = (val: number) => {
-                                if (val >= 85) return 'bg-blue-500';
-                                if (val >= 70) return 'bg-emerald-500';
-                                if (val >= 50) return 'bg-yellow-500';
-                                return 'bg-red-500';
+                                if (val >= 75) return 'bg-emerald-500';
+                                if (val >= 50) return 'bg-amber-500';
+                                return 'bg-rose-500';
                               };
 
                               return (
@@ -5617,10 +5572,9 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                         </table>
                         
                         <div className="mt-6 flex flex-wrap gap-4 items-center justify-center text-[11px] font-semibold text-slate-600 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-red-500 shadow-md"></div> &lt;50% (Perlu Perbaikan)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-yellow-500 shadow-md"></div> 50-69% (Cukup)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-emerald-500 shadow-md"></div> 70-84% (Baik)</div>
-                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-blue-500 shadow-md"></div> &ge;85% (Sangat Baik)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-rose-500 shadow-md"></div> &lt;50% (Perlu Perbaikan)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-amber-500 shadow-md"></div> 50–74,9% (Perlu Peningkatan)</div>
+                          <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-sm bg-emerald-500 shadow-md"></div> &ge;75% (Area Kekuatan / Sangat Baik)</div>
                         </div>
 
                         <DynamicAIAnalysisCards namaRs={namaRs} selectedBenchmarkHospitalId={selectedBenchmarkHospitalId}
@@ -5684,17 +5638,25 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                         const questions = ALL_QUESTIONS.filter(q => q.dim === dimId);
                         
                         let sumPosPercent = 0;
+                        let validItemCount1 = 0;
                         let sumPosPercent2 = 0;
+                        let validItemCount2 = 0;
                         const qStats = questions.map(q => {
                           const stat = calculateQuestionStats(q);
                           const stat2 = mode === 'Perbandingan' ? calculateQuestionStats(q, hospitalSurveys2) : null;
                           const bmStat = calculateQuestionStats(q, activeBenchmarkSurveys.length > 0 ? activeBenchmarkSurveys : undefined);
-                          sumPosPercent += stat.posPercent;
-                          if (stat2) sumPosPercent2 += stat2.posPercent;
+                          if (stat.valid > 0) {
+                            sumPosPercent += stat.exactPosPercent;
+                            validItemCount1++;
+                          }
+                          if (stat2 && stat2.valid > 0) {
+                            sumPosPercent2 += stat2.exactPosPercent;
+                            validItemCount2++;
+                          }
                           return { q, stat, stat2, bmStat };
                         });
-                        const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                        const avgPosPercent2 = questions.length > 0 ? Math.round(sumPosPercent2 / questions.length) : 0;
+                        const avgPosPercent = validItemCount1 > 0 ? Math.round(sumPosPercent / validItemCount1) : 0;
+                        const avgPosPercent2 = validItemCount2 > 0 ? Math.round(sumPosPercent2 / validItemCount2) : 0;
                         const status = getDimensionStatus(avgPosPercent);
                         const status2 = getDimensionStatus(avgPosPercent2);
 
@@ -5854,7 +5816,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                               <div className="flex items-center gap-4">
                                 <div className="px-5 py-3 bg-white border border-slate-100 rounded-2xl shadow-sm text-center hidden md:block">
                                   <p className="text-[10px] text-slate-400 font-bold uppercase mb-0.5 tracking-tight">Benchmark (AHRQ)</p>
-                                  <p className="text-[13px] font-black text-slate-700">72.0% - 85.0%</p>
+                                  <p className="text-[13px] font-black text-slate-700">{dimInfo.benchmarkMin}.0% - {dimInfo.benchmarkMax}.0%</p>
                                 </div>
                                 <div className="w-14 h-14 bg-emerald-50 border border-emerald-100 rounded-2xl flex items-center justify-center text-emerald-500 shadow-sm shadow-emerald-500/10">
                                   <TrendingUp className="w-7 h-7" />
@@ -6806,7 +6768,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                               </div>
                             </td>
                             <td className="p-3 text-center font-bold text-slate-900 border-r border-slate-200/80 text-[13px] bg-slate-100/70">
-                              {activeUnitSafetyScores.reduce((acc, r) => acc + r.count, 0).toLocaleString('id-ID')}
+                              {unitSafetyScores.reduce((acc, r) => acc + r.count, 0).toLocaleString('id-ID')}
                             </td>
                             {paginatedUnitSafetyScores.map((col, idx) => (
                               <td key={`rsp-rs-unit-sf-${idx}`} className="p-3 text-center font-bold text-slate-900 border-r border-slate-200/80 last:border-r-0 text-[13px] bg-slate-100/70">
@@ -6820,11 +6782,11 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             { key: 5, benchmarkKey: 'Sangat Baik', label: 'Luar Biasa', subLabel: 'Excellent', bmOverall: 28 },
                             { key: 4, benchmarkKey: 'Baik', label: 'Sangat Baik', subLabel: 'Very Good', bmOverall: 39 },
                             { key: 3, benchmarkKey: 'Cukup', label: 'Baik', subLabel: 'Good', bmOverall: 23 },
-                            { key: 2, benchmarkKey: 'Kurang', label: 'Cukup', subLabel: 'Fair', bmOverall: 9 },
+                            { key: 2, benchmarkKey: 'Kurang', label: 'Biasa', subLabel: 'Fair', bmOverall: 9 },
                             { key: 1, benchmarkKey: 'Sangat Kurang', label: 'Buruk', subLabel: 'Poor', bmOverall: 1 },
                           ].map((cat) => {
-                            const totalHospCount = activeUnitSafetyScores.reduce((acc, r) => acc + r.count, 0);
-                            const overallHospCatCount = activeUnitSafetyScores.reduce((acc, r) => acc + (r.ratings?.[cat.key as 1|2|3|4|5] || 0), 0);
+                            const totalHospCount = unitSafetyScores.reduce((acc, r) => acc + r.count, 0);
+                            const overallHospCatCount = unitSafetyScores.reduce((acc, r) => acc + (r.ratings?.[cat.key as 1|2|3|4|5] || 0), 0);
                             const overallHospPct = totalHospCount > 0 ? (overallHospCatCount / totalHospCount) * 100 : 0;
 
                             return (
@@ -7502,7 +7464,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                               </div>
                             </td>
                             <td className="p-3 text-center font-bold text-slate-900 border-r border-slate-200/80 text-[13px] bg-slate-100/70">
-                              {activePositionSafetyScores.reduce((acc, r) => acc + r.count, 0).toLocaleString('id-ID')}
+                              {positionSafetyScores.reduce((acc, r) => acc + r.count, 0).toLocaleString('id-ID')}
                             </td>
                             {paginatedPositionSafetyScores.map((col, idx) => (
                               <td key={`rsp-rs-sf-${idx}`} className="p-3 text-center font-bold text-slate-900 border-r border-slate-200/80 last:border-r-0 text-[13px] bg-slate-100/70">
@@ -7516,11 +7478,11 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             { key: 5, benchmarkKey: 'Sangat Baik', label: 'Luar Biasa', subLabel: 'Excellent', bmOverall: 28 },
                             { key: 4, benchmarkKey: 'Baik', label: 'Sangat Baik', subLabel: 'Very Good', bmOverall: 39 },
                             { key: 3, benchmarkKey: 'Cukup', label: 'Baik', subLabel: 'Good', bmOverall: 23 },
-                            { key: 2, benchmarkKey: 'Kurang', label: 'Cukup', subLabel: 'Fair', bmOverall: 9 },
+                            { key: 2, benchmarkKey: 'Kurang', label: 'Biasa', subLabel: 'Fair', bmOverall: 9 },
                             { key: 1, benchmarkKey: 'Sangat Kurang', label: 'Buruk', subLabel: 'Poor', bmOverall: 1 },
                           ].map((cat, catIdx) => {
-                            const totalHospCount = activePositionSafetyScores.reduce((acc, r) => acc + r.count, 0);
-                            const overallHospCatCount = activePositionSafetyScores.reduce((acc, r) => acc + (r.ratings[cat.key as 1|2|3|4|5] || 0), 0);
+                            const totalHospCount = positionSafetyScores.reduce((acc, r) => acc + r.count, 0);
+                            const overallHospCatCount = positionSafetyScores.reduce((acc, r) => acc + (r.ratings[cat.key as 1|2|3|4|5] || 0), 0);
                             const overallHospPct = totalHospCount > 0 ? (overallHospCatCount / totalHospCount) * 100 : 0;
 
                             return (
@@ -8110,8 +8072,8 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
 
                                 {/* Item Rows */}
                                 {dimensionItems.map((item) => {
-                                  const benchVal = BENCHMARK_ITEMS[item.id] || 65.5;
                                   const tItemObj = tenureItemScores.find(t => t.id === item.id);
+                                  const bmItemObj = targetTenureItemScores.find(t => t.id === item.id);
 
                                   return (
                                     <Fragment key={item.id}>
@@ -8163,10 +8125,12 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                             {activeBenchmarkLabel} Benchmark
                                           </td>
                                           {demografiStats.g1Data.map((g1, gIdx) => {
-                                            const benchValue = (benchVal + (gIdx * 2.5)) % 100;
+                                            const benchValue = bmItemObj ? bmItemObj[g1.name] : null;
                                             return (
                                               <td key={`bm-score-tenure-${item.id}-${gIdx}`} className="py-2 px-2 text-center text-[11px]">
-                                                {benchValue.toFixed(0)}%
+                                                {benchValue !== null && benchValue !== undefined && typeof benchValue === 'number' && !isNaN(benchValue)
+                                                  ? `${benchValue.toFixed(0)}%`
+                                                  : '--'}
                                               </td>
                                             );
                                           })}
@@ -8275,7 +8239,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             { key: 5, benchmarkKey: 'Sangat Baik', label: 'Luar Biasa', subLabel: 'Excellent', bmOverall: 28 },
                             { key: 4, benchmarkKey: 'Baik', label: 'Sangat Baik', subLabel: 'Very Good', bmOverall: 39 },
                             { key: 3, benchmarkKey: 'Cukup', label: 'Baik', subLabel: 'Good', bmOverall: 23 },
-                            { key: 2, benchmarkKey: 'Kurang', label: 'Cukup', subLabel: 'Fair', bmOverall: 9 },
+                            { key: 2, benchmarkKey: 'Kurang', label: 'Biasa', subLabel: 'Fair', bmOverall: 9 },
                             { key: 1, benchmarkKey: 'Sangat Kurang', label: 'Buruk', subLabel: 'Poor', bmOverall: 1 },
                           ].map((cat) => {
                             return (
@@ -8882,7 +8846,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             { key: 5, benchmarkKey: 'Sangat Baik', label: 'Luar Biasa', subLabel: 'Excellent', bmOverall: 28 },
                             { key: 4, benchmarkKey: 'Baik', label: 'Sangat Baik', subLabel: 'Very Good', bmOverall: 39 },
                             { key: 3, benchmarkKey: 'Cukup', label: 'Baik', subLabel: 'Good', bmOverall: 23 },
-                            { key: 2, benchmarkKey: 'Kurang', label: 'Cukup', subLabel: 'Fair', bmOverall: 9 },
+                            { key: 2, benchmarkKey: 'Kurang', label: 'Biasa', subLabel: 'Fair', bmOverall: 9 },
                             { key: 1, benchmarkKey: 'Sangat Kurang', label: 'Buruk', subLabel: 'Poor', bmOverall: 1 },
                           ].map((cat) => {
                             const totalHospCount = interactionSafetyScores.reduce((acc, r) => acc + r.count, 0);
@@ -9076,6 +9040,7 @@ interface DynamicAIAnalysisCardsProps {
   demografiStats?: any;
   e1Stats?: any[];
   reportedEventsComparisonStats?: any;
+  targetReportedEventsStats?: any;
   hospitalComments?: any[];
   activeBenchmarkLabel?: string;
   selectedBenchmarkHospitalId?: string;
@@ -9110,6 +9075,7 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
   demografiStats = {},
   e1Stats = [],
   reportedEventsComparisonStats = {},
+  targetReportedEventsStats = null,
   hospitalComments = [],
   activeBenchmarkLabel = "RS Pembanding",
   selectedBenchmarkHospitalId = "default",
@@ -9202,19 +9168,22 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
 
   switch (type) {
     case 'hospital-demographics': {
-      const totalResp = demografiStats?.total || hospitalSurveys.reduce((acc: number, s: any) => acc + (s.jumlahResponden || 1), 0);
-      const topPos = demografiStats?.posisiData?.[0]?.name || "Perawat";
+      const totalResp = demografiStats?.total || hospitalSurveys.reduce((acc: number, s: any) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
+      const topPos = demografiStats?.posisiData?.[0]?.name || "-";
       const topPosVal = demografiStats?.posisiData?.[0]?.value || 0;
       const secondPos = demografiStats?.posisiData?.[1]?.name || "";
       const secondPosVal = demografiStats?.posisiData?.[1]?.value || 0;
       
-      const topUnit = demografiStats?.unitData?.[0]?.name || "Instansi Umum";
+      const topUnit = demografiStats?.unitData?.[0]?.name || "-";
       const topUnitVal = demografiStats?.unitData?.[0]?.value || 0;
       const secondUnit = demografiStats?.unitData?.[1]?.name || "";
       const secondUnitVal = demografiStats?.unitData?.[1]?.value || 0;
       
-      const topTenure = demografiStats?.g1Data?.[0]?.name || "1 hingga 5 tahun";
-      const topTenureVal = demografiStats?.g1Data?.[0]?.value || 0;
+      const sortedG1 = Array.isArray(demografiStats?.g1Data)
+        ? [...demografiStats.g1Data].filter((g: any) => (g?.value || 0) > 0).sort((a: any, b: any) => b.value - a.value)
+        : [];
+      const topTenure = sortedG1[0]?.name || "-";
+      const topTenureVal = sortedG1[0]?.value || 0;
 
       analysisText = (
         <span>
@@ -9237,9 +9206,9 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
 
     case 'hospital-dimension': {
       const dims = hospitalDimensionScores && hospitalDimensionScores.length > 0 ? hospitalDimensionScores : [];
-      let highestDim = { nama: 'Kerjasama Tim', percentage: 75 };
-      let lowestDim = { nama: 'Respon terhadap Kesalahan secara Non-Punitif', percentage: 48 };
-      let overallAvgDim = 60;
+      let highestDim = { nama: '-', percentage: 0 };
+      let lowestDim = { nama: '-', percentage: 0 };
+      let overallAvgDim = 0;
       if (dims.length > 0) {
         const sorted = [...dims].sort((a: any, b: any) => b.percentage - a.percentage);
         highestDim = sorted[0];
@@ -9277,8 +9246,8 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
 
     case 'hospital-item': {
       const items = hospitalItemScores && hospitalItemScores.length > 0 ? hospitalItemScores : [];
-      let highestItem = { id: 'A1', code: 'A1', text: 'Staf di unit ini saling mendukung', positiveRate: 80, score: 80 };
-      let lowestItem = { id: 'A6', code: 'A6', text: 'Staf merasa bahwa kesalahan digunakan untuk menyalahkan mereka', positiveRate: 40, score: 40 };
+      let highestItem = { id: '-', code: '-', text: 'Belum ada data', positiveRate: 0, score: 0 };
+      let lowestItem = { id: '-', code: '-', text: 'Belum ada data', positiveRate: 0, score: 0 };
       
       let sortedItems = [...items].sort((a: any, b: any) => {
         const valA = a.positiveRate !== undefined ? a.positiveRate : (a.score !== undefined ? a.score : 0);
@@ -9368,7 +9337,11 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
     }
 
     case 'hospital-comments': {
-      const commentsList = hospitalComments || [];
+      const isPlaceholderComment = (txt: string) => {
+        const norm = (txt || '').trim().toLowerCase().replace(/[.!?\s]+$/g, '');
+        return !norm || norm === '-' || norm === 'tidak ada' || norm === 'tidak ada komentar' || norm === 'tidak ada komentar atau saran tambahan' || norm === 'nihil';
+      };
+      const commentsList = (hospitalComments || []).filter((c: any) => c.text && !isPlaceholderComment(c.text));
       const totalComments = commentsList.length;
       const positiveList = commentsList.filter((c: any) => c.isPositive || (c.text && isPositiveComment(c.text)));
       const positiveCount = positiveList.length;
@@ -9390,8 +9363,14 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
       analysisText = (
         <span className="space-y-3 block text-slate-700">
           <span>
-            Berdasarkan analisis kualitatif dari total <strong>{totalComments}</strong> komentar responden pada survei budaya keselamatan pasien tahun <strong>{tahun1}</strong> di {namaRs || 'Rumah Sakit Anda'}, secara otomatis terfilter <strong>{positiveCount} komentar positif</strong> (<strong>{positivePercentage.toFixed(1)}%</strong> dari keseluruhan komentar). 
-            Apresiasi positif terbanyak disampaikan oleh staf dari kelompok posisi <strong>{topPosPosition}</strong> di <strong>{topPosUnit}</strong>, yang menyoroti aspek kekuatan seperti tingginya rasa kekeluargaan, kerjasama tim yang kompak, komunikasi yang suportif, serta komitmen pimpinan dalam menjaga keselamatan pasien.
+            Berdasarkan analisis kualitatif dari total <strong>{totalComments}</strong> komentar substantif responden pada survei budaya keselamatan pasien tahun <strong>{tahun1}</strong> di {namaRs || 'Rumah Sakit Anda'}, teridentifikasi <strong>{positiveCount} komentar positif</strong> (<strong>{positivePercentage.toFixed(1)}%</strong>) dan <strong>{constructiveCount} saran/masukan perbaikan</strong>.{' '}
+            {positiveCount > 0 ? (
+              <>Apresiasi positif terbanyak disampaikan oleh staf dari kelompok posisi <strong>{topPosPosition}</strong> di <strong>{topPosUnit}</strong>.</>
+            ) : totalComments > 0 ? (
+              <>Mayoritas komentar berisi saran konstruktif yang dapat langsung ditindaklanjuti oleh komite keselamatan pasien.</>
+            ) : (
+              <>Belum terdapat komentar substantif yang masuk pada periode ini.</>
+            )}
           </span>
           {sampleQuote && (
             <div className="p-3 bg-emerald-50/80 border border-emerald-200/80 rounded-xl text-xs text-emerald-900 italic font-medium">
@@ -9437,8 +9416,8 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
     }
 
     case 'hospital-safety': {
-      let highestSafetyCat = { kategori: 'Baik', val: 0 };
-      let overallSafetyPos = 50;
+      let highestSafetyCat = { kategori: '-', val: 0 };
+      let overallSafetyPos = 0;
       const grades: { kategori: string; val: number }[] = [];
       if (e1Stats && e1Stats.length > 0) {
         let maxVal = -1;
@@ -9450,17 +9429,21 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
             highestSafetyCat = { kategori: entry.kategori, val };
           }
         });
+        const luarBiasa = e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.['Rumah Sakit Anda'] || 0;
         const sangatBaik = e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.['Rumah Sakit Anda'] || 0;
-        const baik = e1Stats.find((e: any) => e.kategori === 'Baik')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Baik')?.['Rumah Sakit Anda'] || 0;
-        overallSafetyPos = sangatBaik + baik;
+        overallSafetyPos = luarBiasa + sangatBaik;
       }
 
       analysisText = (
         <span className="space-y-2 block">
           <span>
-            Penilaian keselamatan pasien secara keseluruhan (overall safety rating) oleh staf pada tahun <strong>{tahun1}</strong> menghasilkan proporsi respons positif (kombinasi predikat Sangat Baik & Luar Biasa) sebesar <strong>{overallSafetyPos.toFixed(1)}%</strong>. 
-            Mayoritas staf memberikan penilaian keselamatan pada rentang kategori <strong>&ldquo;{highestSafetyCat.kategori}&rdquo;</strong> sebesar <strong>{highestSafetyCat.val.toFixed(1)}%</strong>. 
-            Meskipun iklim keselamatan dinilai cukup baik, upaya peningkatan mutu berkelanjutan tetap harus didukung demi mencapai target ideal &ge;80% respons positif.
+            Penilaian keselamatan pasien secara keseluruhan (overall safety rating) oleh staf pada tahun <strong>{tahun1}</strong> menghasilkan proporsi respons positif (kombinasi predikat Luar Biasa &amp; Sangat Baik) sebesar <strong>{overallSafetyPos.toFixed(1)}%</strong>. 
+            Mayoritas staf memberikan penilaian keselamatan pada kategori <strong>&ldquo;{highestSafetyCat.kategori}&rdquo;</strong> sebesar <strong>{highestSafetyCat.val.toFixed(1)}%</strong>.{' '}
+            {overallSafetyPos >= 75
+              ? 'Capaian ini telah mencapai kategori Area Kekuatan (≥75%) dan perlu dipertahankan secara konsisten.'
+              : overallSafetyPos >= 50
+              ? 'Capaian ini berada pada kategori Perlu Peningkatan (50–74,9%) sehingga upaya penguatan mutu tetap perlu dilanjutkan menuju target ≥75%.'
+              : 'Capaian ini berada di bawah 50% (Perlu Perbaikan) sehingga memerlukan intervensi prioritas manajemen keselamatan pasien.'}
           </span>
           <span className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 bg-white/60 p-3 rounded-xl border border-blue-100/50 text-center text-xs block mt-2">
             {grades.map(g => (
@@ -9492,11 +9475,21 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
 
       if (dimsList.length > 0) {
         dimsList.forEach((d: any) => {
+          const dimId = d.dimId || d.id;
           let bmAvg = 0;
           if (selectedBenchmarkHospitalId === 'default') {
-            bmAvg = (d.benchmarkMin + d.benchmarkMax) / 2;
+            const dimItems = DIMENSI_ITEMS[dimId] || [];
+            const staticBms = dimItems
+              .map(it => {
+                const baseCode = `${it.section}${it.id}`;
+                const revCode = it.isReversed ? `${baseCode}R` : baseCode;
+                return STATIC_BENCHMARK_DATA[revCode] || STATIC_BENCHMARK_DATA[baseCode];
+              })
+              .filter(Boolean);
+            bmAvg = staticBms.length > 0
+              ? staticBms.reduce((sum, entry) => sum + entry.benchmark, 0) / staticBms.length
+              : (d.benchmarkMin + d.benchmarkMax) / 2;
           } else {
-            const dimId = d.dimId || d.id;
             bmAvg = masterBenchmarkData && masterBenchmarkData[dimId] ? (masterBenchmarkData[dimId].positivePercent ?? masterBenchmarkData[dimId].avg ?? ((DIMENSI_INFO[dimId]?.benchmarkMin + DIMENSI_INFO[dimId]?.benchmarkMax) / 2 || 75.0)) : ((DIMENSI_INFO[dimId]?.benchmarkMin + DIMENSI_INFO[dimId]?.benchmarkMax) / 2 || 75.0);
           }
           
@@ -9563,19 +9556,19 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
     }
 
     case 'benchmark-safety': {
-      let hospSafetyPos = 50;
-      let bmSafetyPos = 50;
-      let hospSafetyMax = { kategori: 'Baik', val: 0 };
+      let hospSafetyPos = 0;
+      let bmSafetyPos = 0;
+      let hospSafetyMax = { kategori: '-', val: 0 };
       const detailsList: string[] = [];
 
       if (e1Stats && e1Stats.length > 0) {
+        const luarBiasaHosp = e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.['Rumah Sakit Anda'] || 0;
         const sangatBaikHosp = e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.['Rumah Sakit Anda'] || 0;
-        const baikHosp = e1Stats.find((e: any) => e.kategori === 'Baik')?.[namaRs || 'Rumah Sakit'] || e1Stats.find((e: any) => e.kategori === 'Baik')?.['Rumah Sakit Anda'] || 0;
-        hospSafetyPos = sangatBaikHosp + baikHosp;
+        hospSafetyPos = luarBiasaHosp + sangatBaikHosp;
 
+        const luarBiasaBm = e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.['Data Pembanding'] || e1Stats.find((e: any) => e.kategori === 'Luar Biasa')?.[activeBenchmarkLabel] || 0;
         const sangatBaikBm = e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.['Data Pembanding'] || e1Stats.find((e: any) => e.kategori === 'Sangat Baik')?.[activeBenchmarkLabel] || 0;
-        const baikBm = e1Stats.find((e: any) => e.kategori === 'Baik')?.['Data Pembanding'] || e1Stats.find((e: any) => e.kategori === 'Baik')?.[activeBenchmarkLabel] || 0;
-        bmSafetyPos = sangatBaikBm + baikBm;
+        bmSafetyPos = luarBiasaBm + sangatBaikBm;
 
         let maxVal = -1;
         e1Stats.forEach((entry: any) => {
@@ -9627,23 +9620,27 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
       const detailsList: string[] = [];
 
       if (reportedEventsComparisonStats && reportedEventsComparisonStats.percentages) {
+        const targetPMap = (selectedBenchmarkHospitalId !== 'default' && targetReportedEventsStats?.percentages)
+          ? (targetReportedEventsStats.percentages as Record<string, number>)
+          : null;
         const categories = [
-          { key: 'Tidak ada', label: 'Tidak Pernah Melaporkan Kejadian', bm: 55 },
-          { key: '1 sampai 2', label: 'Melaporkan 1-2 Kejadian', bm: 26 },
-          { key: '3 sampai 5', label: 'Melaporkan 3-5 Kejadian', bm: 13 },
-          { key: '6 hingga 10', label: 'Melaporkan 6-10 Kejadian', bm: 4 },
-          { key: '11 atau lebih', label: 'Melaporkan 11 atau lebih Kejadian', bm: 3 }
+          { key: 'Tidak ada', label: 'Tidak Pernah Melaporkan Kejadian', defaultBm: 55 },
+          { key: '1 sampai 2', label: 'Melaporkan 1-2 Kejadian', defaultBm: 26 },
+          { key: '3 sampai 5', label: 'Melaporkan 3-5 Kejadian', defaultBm: 13 },
+          { key: '6 hingga 10', label: 'Melaporkan 6-10 Kejadian', defaultBm: 4 },
+          { key: '11 atau lebih', label: 'Melaporkan 11 atau lebih Kejadian', defaultBm: 2 }
         ];
         let maxPct = -1;
         categories.forEach(c => {
           const pct = reportedEventsComparisonStats.percentages[c.key] || 0;
-          const diff = pct - c.bm;
+          const bmVal = targetPMap ? (targetPMap[c.key] || 0) : c.defaultBm;
+          const diff = pct - bmVal;
           const sign = diff >= 0 ? '+' : '';
-          detailsList.push(`${c.label}: ${namaRs || 'Rumah Sakit'} ${pct.toFixed(1)}% vs ${activeBenchmarkLabel} ${c.bm}% (${sign}${diff.toFixed(1)}%)`);
+          detailsList.push(`${c.label}: ${namaRs || 'Rumah Sakit'} ${pct.toFixed(1)}% vs ${activeBenchmarkLabel} ${bmVal.toFixed(1)}% (${sign}${diff.toFixed(1)}%)`);
 
           if (pct > maxPct) {
             maxPct = pct;
-            maxReportedCatBm = { kategori: c.label, val: pct, bmVal: c.bm };
+            maxReportedCatBm = { kategori: c.label, val: pct, bmVal };
           }
         });
       }
@@ -9684,13 +9681,16 @@ const DynamicAIAnalysisCards: React.FC<DynamicAIAnalysisCardsProps> = ({
 
       if (itemScores.length > 0) {
         itemScores.forEach((it: any) => {
-          const bmVal = 60; // default item benchmark rate
+          const rawCode = it.code || it.id || '';
+          const revCode = it.isReversed && !rawCode.endsWith('R') ? `${rawCode}R` : rawCode;
+          const staticEntry = STATIC_BENCHMARK_DATA[revCode] || STATIC_BENCHMARK_DATA[rawCode];
+          const bmVal = staticEntry?.benchmark ?? BENCHMARK_ITEMS[rawCode] ?? (DIMENSI_INFO[it.dimId] ? (DIMENSI_INFO[it.dimId].benchmarkMin + DIMENSI_INFO[it.dimId].benchmarkMax) / 2 : 70);
           const diff = it.positiveRate - bmVal;
           if (bestItemBmDiff.code === '--' || diff > bestItemBmDiff.diff) {
-            bestItemBmDiff = { code: it.code || it.id, text: it.text, diff };
+            bestItemBmDiff = { code: rawCode, text: it.text, diff };
           }
           if (worstItemBmDiff.code === '--' || diff < worstItemBmDiff.diff) {
-            worstItemBmDiff = { code: it.code || it.id, text: it.text, diff };
+            worstItemBmDiff = { code: rawCode, text: it.text, diff };
           }
         });
       }

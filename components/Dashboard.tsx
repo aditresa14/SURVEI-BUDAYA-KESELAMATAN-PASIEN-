@@ -465,7 +465,7 @@ export default function Dashboard({
   }, [validSurveys, role, identifier, hospitalId, namaRs, selectedRsFilter, selectedYear, accounts]);
 
   // Statistics calculations
-  const totalRespondents = filteredSurveys.reduce((acc, curr) => acc + (curr.jumlahResponden || 1), 0);
+  const totalRespondents = filteredSurveys.reduce((acc, curr) => acc + Math.max(1, Number(curr.jumlahResponden) || 1), 0);
 
   // Grouped Unit summary data
   const unitsSummary = useMemo(() => {
@@ -475,7 +475,7 @@ export default function Dashboard({
       if (!summaryMap[unit]) {
         summaryMap[unit] = { latestDate: survey.tanggalInput, count: 0 };
       }
-      summaryMap[unit].count += (survey.jumlahResponden || 1);
+      summaryMap[unit].count += Math.max(1, Number(survey.jumlahResponden) || 1);
     });
     return Object.entries(summaryMap).map(([unit, data]) => ({
       unit,
@@ -486,14 +486,15 @@ export default function Dashboard({
 
   const totalUnits = unitsSummary.length;
   
-  // Overall average percentage response using robust dimension scoring
-  const overallScorePercent = useMemo(() => {
+  // Overall average percentage response using standardized AHRQ SOPS v2.0 dimension scoring
+  const overallScoreExact = useMemo(() => {
     if (filteredSurveys.length === 0) return 0;
     const calculatedDims = computeDimensionScores(filteredSurveys);
     if (calculatedDims.length === 0) return 0;
     const sum = calculatedDims.reduce((acc, dim) => acc + dim.percentage, 0);
-    return Math.round(sum / calculatedDims.length);
+    return sum / calculatedDims.length;
   }, [filteredSurveys]);
+  const overallScorePercent = Number(overallScoreExact.toFixed(1));
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', mobileLabel: 'Beranda', icon: LayoutDashboard },
@@ -912,18 +913,18 @@ export default function Dashboard({
 
                 {/* Description */}
                 <p className="text-slate-500 text-[10px] leading-tight max-w-[90%] mx-auto mb-2 font-medium">
-                  {overallScorePercent >= 75 
+                  {filteredSurveys.length === 0
+                    ? 'Belum Ada Data'
+                    : overallScoreExact >= 75 
                     ? 'Area Kekuatan (strengths, ≥75% respon positif)' 
-                    : overallScorePercent === 0 
-                    ? 'Belum Ada Data' 
-                    : overallScorePercent < 50 
+                    : overallScoreExact < 50 
                     ? 'Area Perbaikan (areas for improvement, <50% respon positif)'
-                    : 'Area Sedang (50% - 74% respon positif)'}
+                    : 'Area Sedang (50% - 74,9% respon positif)'}
                 </p>
 
                 {/* Value */}
                 <div className="text-[28px] italic font-extrabold text-orange-600 leading-none">
-                  {overallScorePercent}%
+                  {filteredSurveys.length === 0 ? '0%' : `${overallScoreExact.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`}
                 </div>
 
                 {/* Ribbon Structure */}

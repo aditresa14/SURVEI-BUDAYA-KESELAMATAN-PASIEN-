@@ -4,7 +4,8 @@ import { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { X, Activity, BookOpen, Info, Users, BarChart3, TrendingUp, AlertTriangle, ChevronLeft, ChevronRight, Search, Filter } from 'lucide-react';
 import { BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer } from 'recharts';
-import { SurveyData } from '../lib/db';
+import { SurveyData, isSurveyResponse } from '../lib/db';
+import { parseValidLikertAnswer, classifyLikertAnswer, scoreToPercent } from '../lib/scoring';
 
 interface DimensiDetailModalProps {
   dimensiId: string;
@@ -59,7 +60,7 @@ const ALL_QUESTIONS = [
   
   // Bagian D
   { id: 1, section: 'D', code: 'D1', text: 'Ketika terjadi kesalahan yang terdeteksi dan dikoreksi sebelum memengaruhi pasien, seberapa sering hal ini dilaporkan?', dim: 'd8' },
-  { id: 2, section: 'D', code: 'D2', text: 'Ketika terjadi kesalahan tetapi tidak berpotensi membahayakan pasien, seberapa sering hal ini dilaporkan?', dim: 'd8' },
+  { id: 2, section: 'D', code: 'D2', text: 'Ketika terjadi kesalahan yang dapat membahayakan pasien, tetapi tidak terjadi pada pasien, seberapa sering hal ini dilaporkan?', dim: 'd8' },
   
   // Bagian F
   { id: 1, section: 'F', code: 'F1', text: 'Tindakan manajemen rumah sakit menunjukkan bahwa keselamatan pasien adalah prioritas utama', dim: 'd9' },
@@ -74,11 +75,8 @@ export default function DimensiDetailModal({ dimensiId, onClose, surveys, rsName
   const dimInfo = DIMENSI_INFO[dimensiId];
   const questions = useMemo(() => ALL_QUESTIONS.filter(q => q.dim === dimensiId), [dimensiId]);
 
-  // Calculations
+  // Calculations (aligned 1:1 with lib/scoring.ts AHRQ SOPS v2.0 item-average composite formula)
   const data = useMemo(() => {
-    let overallPos = 0, overallNeu = 0, overallNeg = 0;
-    let totalExpectedAnswers = 0;
-
     const questionStats = questions.map(q => ({
       code: q.code,
       text: q.text,
@@ -87,64 +85,72 @@ export default function DimensiDetailModal({ dimensiId, onClose, surveys, rsName
 
     const respondentsHistory: any[] = [];
 
-    surveys.forEach((survey, sIndex) => {
+    surveys.forEach((survey) => {
+      if (!survey || !survey.id || !isSurveyResponse(survey)) return;
+      const count = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
-      if (!raw) return;
 
-      questions.forEach((q, qIndex) => {
-        let ansVal: any = undefined;
-        if (q.section === 'A') ansVal = raw.ansA?.[q.id];
-        else if (q.section === 'B') ansVal = raw.ansB?.[q.id];
-        else if (q.section === 'C') ansVal = raw.ansC?.[q.id];
-        else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
-        else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
+      if (raw) {
+        questions.forEach((q, qIndex) => {
+          let ansVal: any = undefined;
+          if (q.section === 'A') ansVal = raw.ansA?.[q.id];
+          else if (q.section === 'B') ansVal = raw.ansB?.[q.id];
+          else if (q.section === 'C') ansVal = raw.ansC?.[q.id];
+          else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
+          else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-        if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-        const val = Number(ansVal);
-        
-        let status = '';
-        if (q.isReversed) {
-          if (val === 1 || val === 2) status = 'Positif';
-          else if (val === 3) status = 'Netral';
-          else if (val === 4 || val === 5) status = 'Negatif';
-        } else {
-          if (val === 4 || val === 5) status = 'Positif';
-          else if (val === 3) status = 'Netral';
-          else if (val === 1 || val === 2) status = 'Negatif';
-        }
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
 
-        // Multiply by jumlahResponden if aggregated, or just 1 if individual
-        const count = survey.jumlahResponden || 1;
-        totalExpectedAnswers += count;
+          const cls = classifyLikertAnswer(val, q.isReversed);
+          const status = cls === 'positive' ? 'Positif' : cls === 'neutral' ? 'Netral' : 'Negatif';
 
-        if (status === 'Positif') {
-          questionStats[qIndex].pos += count;
-          overallPos += count;
-        } else if (status === 'Netral') {
-          questionStats[qIndex].neu += count;
-          overallNeu += count;
-        } else if (status === 'Negatif') {
-          questionStats[qIndex].neg += count;
-          overallNeg += count;
-        }
-        questionStats[qIndex].valid += count;
+          if (cls === 'positive') {
+            questionStats[qIndex].pos += count;
+          } else if (cls === 'neutral') {
+            questionStats[qIndex].neu += count;
+          } else {
+            questionStats[qIndex].neg += count;
+          }
+          questionStats[qIndex].valid += count;
 
-        respondentsHistory.push({
-          id: `${survey.id}-${q.code}`,
-          date: survey.tanggalInput || new Date().toISOString().split('T')[0],
-          unit: survey.unitKerja || '-',
-          respCode: survey.id.slice(0, 8),
-          question: q.code,
-          score: val,
-          status,
+          respondentsHistory.push({
+            id: `${survey.id}-${q.code}`,
+            date: survey.tanggalInput || new Date().toISOString().split('T')[0],
+            unit: survey.unitKerja || '-',
+            respCode: survey.id.slice(0, 8),
+            question: q.code,
+            score: val,
+            status,
+          });
         });
-      });
+      } else if (typeof (survey.dimensiScores as any)?.[dimensiId] === 'number') {
+        const score = (survey.dimensiScores as any)[dimensiId];
+        if (!Number.isFinite(score) || score <= 0) return;
+        const posRate = scoreToPercent(score) / 100;
+        const neutRate = Math.max(0.05, Math.min(1 - posRate, 0.25 - Math.abs(score - 3.0) * 0.08));
+        const negRate = Math.max(0, 1 - posRate - neutRate);
+
+        questionStats.forEach(qs => {
+          qs.pos += count * posRate;
+          qs.neu += count * neutRate;
+          qs.neg += count * negRate;
+          qs.valid += count;
+        });
+      }
     });
 
-    const overallValid = overallPos + overallNeu + overallNeg;
-    const posPercent = overallValid > 0 ? (overallPos / overallValid) * 100 : 0;
-    const neuPercent = overallValid > 0 ? (overallNeu / overallValid) * 100 : 0;
-    const negPercent = overallValid > 0 ? (overallNeg / overallValid) * 100 : 0;
+    const validQuestionStats = questionStats.filter(qs => qs.valid > 0);
+    const overallValid = questionStats.reduce((sum, qs) => sum + qs.valid, 0);
+    const posPercent = validQuestionStats.length > 0
+      ? validQuestionStats.reduce((sum, qs) => sum + (qs.pos / qs.valid) * 100, 0) / validQuestionStats.length
+      : 0;
+    const neuPercent = validQuestionStats.length > 0
+      ? validQuestionStats.reduce((sum, qs) => sum + (qs.neu / qs.valid) * 100, 0) / validQuestionStats.length
+      : 0;
+    const negPercent = validQuestionStats.length > 0
+      ? validQuestionStats.reduce((sum, qs) => sum + (qs.neg / qs.valid) * 100, 0) / validQuestionStats.length
+      : 0;
 
     const chartData = questionStats.map(qs => ({
       name: qs.code,
@@ -157,10 +163,13 @@ export default function DimensiDetailModal({ dimensiId, onClose, surveys, rsName
     return {
       posPercent, neuPercent, negPercent, chartData, respondentsHistory, overallValid
     };
-  }, [surveys, questions]);
+  }, [surveys, questions, dimensiId]);
 
-  const totalRespondents = surveys.reduce((acc, s) => acc + (s.jumlahResponden || 1), 0);
-  const years = Array.from(new Set(surveys.map(s => s.tanggalInput?.split('-')[0] || new Date().getFullYear().toString()))).join(', ');
+  const totalRespondents = surveys.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
+  const years = Array.from(new Set(surveys.map(s => {
+    const match = s.tanggalInput?.match(/\b(20\d{2}|19\d{2})\b/);
+    return match ? match[1] : (s.tanggalInput?.split('-')[0] || new Date().getFullYear().toString());
+  }))).sort().join(', ');
 
   // Pagination for table
   const [currentPage, setCurrentPage] = useState(1);

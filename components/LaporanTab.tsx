@@ -51,7 +51,7 @@ import {
   Cell,
   LabelList
 } from 'recharts';
-import { computeDimensionScores, DIMENSI_INFO, DIMENSI_ITEMS, scoreToPercent } from '../lib/scoring';
+import { computeDimensionScores, DIMENSI_INFO, DIMENSI_ITEMS, scoreToPercent, parseValidLikertAnswer, classifyLikertAnswer } from '../lib/scoring';
 import { getPengesahanConfig,
   getPengesahanConfigSync, PengesahanConfig, isSurveyResponse, isHospitalMatch } from '../lib/db';
 import jsPDF from 'jspdf';
@@ -173,8 +173,7 @@ const STATEMENTS_F = [
 const DIMENSION_ORDER = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10'];
 
 const getBarColorHex = (val: number) => {
-  if (val >= 85) return '#3b82f6';
-  if (val >= 70) return '#10b981';
+  if (val >= 75) return '#10b981';
   if (val >= 50) return '#f59e0b';
   return '#ef4444';
 };
@@ -405,7 +404,7 @@ export default function LaporanTab({
 
   // Target and Actual Respondents
   const totalActual = useMemo(() => {
-    return activeSurveys.reduce((acc, s) => acc + (s.jumlahResponden || 1), 0);
+    return activeSurveys.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
   }, [activeSurveys]);
 
   const linkConfig = useMemo(() => {
@@ -415,23 +414,32 @@ export default function LaporanTab({
     return configRow?.dimensiScores || null;
   }, [surveys, identifier, hospitalId, namaRs]);
 
+  const hasExplicitTarget = useMemo(() => {
+    if (linkConfig && linkConfig.maxRespondents) {
+      const parsed = parseInt(linkConfig.maxRespondents, 10);
+      return !isNaN(parsed) && parsed > 0;
+    }
+    return false;
+  }, [linkConfig]);
+
   const totalTarget = useMemo(() => {
     if (linkConfig && linkConfig.maxRespondents) {
       const parsed = parseInt(linkConfig.maxRespondents, 10);
       if (!isNaN(parsed) && parsed > 0) return parsed;
     }
-    // Standard estimation or target multiplier (e.g. 1.25x or min 100)
-    return Math.max(Math.ceil(totalActual * 1.25), 100);
+    return totalActual;
   }, [totalActual, linkConfig]);
 
   const responseRateNum = useMemo(() => {
-    if (totalTarget === 0) return 0;
+    if (!hasExplicitTarget || totalTarget === 0) return 0;
     return Math.min(100, (totalActual / totalTarget) * 100);
-  }, [totalActual, totalTarget]);
+  }, [hasExplicitTarget, totalActual, totalTarget]);
 
-  const responseRateStr = `${responseRateNum.toFixed(1)}%`;
+  const responseRateStr = hasExplicitTarget
+    ? `${responseRateNum.toFixed(1)}%`
+    : (totalActual > 0 ? 'Belum diatur' : '0.0%');
 
-  // Date range
+  // Date range (sorted chronologically ascending)
   const periodeSurvei = useMemo(() => {
     if (linkConfig && (linkConfig.startDate || linkConfig.createdAt) && linkConfig.expiryDate) {
        const start = new Date(linkConfig.startDate || linkConfig.createdAt).toLocaleDateString('id-ID');
@@ -439,9 +447,48 @@ export default function LaporanTab({
        return `${start} s/d ${end}`;
     }
     if (activeSurveys.length === 0) return 'Januari - Desember ' + (selectedYear === 'Semua Tahun' ? new Date().getFullYear() : selectedYear);
+
+    const monthMap: Record<string, number> = {
+      januari: 0, jan: 0, februari: 1, feb: 1, maret: 2, mar: 2, april: 3, apr: 3,
+      mei: 4, may: 4, juni: 5, jun: 5, juli: 6, jul: 6, agustus: 7, agu: 7, agt: 7, aug: 7,
+      september: 8, sep: 8, oktober: 9, okt: 9, oct: 9, november: 10, nov: 10, desember: 11, des: 11, dec: 11
+    };
+    const parseDateValue = (rawDate: string): number | null => {
+      const str = String(rawDate || '').trim();
+      if (!str) return null;
+      const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (isoMatch) {
+        return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])).getTime();
+      }
+      const dmySlash = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+      if (dmySlash) {
+        return new Date(Number(dmySlash[3]), Number(dmySlash[2]) - 1, Number(dmySlash[1])).getTime();
+      }
+      const idMatch = str.match(/(\d{1,2})\s+([a-zA-Z]+)\s+(\d{4})/);
+      if (idMatch) {
+        const mIdx = monthMap[idMatch[2].toLowerCase()];
+        if (mIdx !== undefined) {
+          return new Date(Number(idMatch[3]), mIdx, Number(idMatch[1])).getTime();
+        }
+      }
+      const fallback = Date.parse(str);
+      return isNaN(fallback) ? null : fallback;
+    };
+
+    const parsedDates = activeSurveys
+      .map(s => ({ raw: s.tanggalInput, ts: parseDateValue(s.tanggalInput) }))
+      .filter((d): d is { raw: string; ts: number } => Boolean(d.raw) && d.ts !== null)
+      .sort((a, b) => a.ts - b.ts);
+
+    if (parsedDates.length > 0) {
+      const firstStr = new Date(parsedDates[0].ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+      const lastStr = new Date(parsedDates[parsedDates.length - 1].ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+      return firstStr === lastStr ? firstStr : `${firstStr} s/d ${lastStr}`;
+    }
+
     const dates = activeSurveys.map(s => s.tanggalInput).filter(Boolean);
     if (dates.length === 0) return 'Periode Tahun ' + selectedYear;
-    return `${dates[0]} s/d ${dates[dates.length - 1]}`;
+    return `${dates[dates.length - 1]} s/d ${dates[0]}`;
   }, [activeSurveys, selectedYear, linkConfig]);
 
   // 10 Dimensions Scores
@@ -487,100 +534,77 @@ export default function LaporanTab({
   }, [dimensionScores]);
 
   const demografiStats = useMemo(() => {
-    const total = activeSurveys.reduce((acc, s) => acc + (s.jumlahResponden || 1), 0);
+    const total = activeSurveys.reduce((acc, s) => acc + Math.max(1, Number(s.jumlahResponden) || 1), 0);
     const posisiCounts: Record<string, number> = {};
     const g1TenureCounts: Record<string, number> = {};
     const g2TenureCounts: Record<string, number> = {};
     const g3WorkHoursCounts: Record<string, number> = {};
     const g4InteractionCounts: Record<string, number> = {};
 
+    const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
+    const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
+
     activeSurveys.forEach(s => {
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
       const raw = (s.dimensiScores as any)?._rawAnswers;
       if (raw) {
         const pos = raw.posisiStaf || 'Lainnya';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + 1;
+        posisiCounts[pos] = (posisiCounts[pos] || 0) + weight;
 
         const g1 = raw.ansG?.[1] || 'Tidak diisi';
-        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + 1;
+        g1TenureCounts[g1] = (g1TenureCounts[g1] || 0) + weight;
 
         const g2 = raw.ansG?.[2] || 'Tidak diisi';
-        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + 1;
+        g2TenureCounts[g2] = (g2TenureCounts[g2] || 0) + weight;
 
         const g3 = raw.ansG?.[3] || 'Tidak diisi';
-        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + 1;
+        g3WorkHoursCounts[g3] = (g3WorkHoursCounts[g3] || 0) + weight;
 
         const g4 = raw.ansG?.[4];
-        if (g4) {
-          const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
-          const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
-          const isDirect = (ans: any): boolean => {
-            if (!ans) return true;
-            const str = String(ans).trim().toLowerCase();
-            if (str.includes('tidak') || str.includes('tanpa')) return false;
-            return true;
-          };
-          if (isDirect(g4)) {
-            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + 1;
+        if (g4 !== undefined && g4 !== null && String(g4).trim() !== '') {
+          const str = String(g4).trim().toLowerCase();
+          if (str.includes('tidak') || str.includes('tanpa')) {
+            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + weight;
           } else {
-            g4InteractionCounts[optTidakLangsung] = (g4InteractionCounts[optTidakLangsung] || 0) + 1;
+            g4InteractionCounts[optLangsung] = (g4InteractionCounts[optLangsung] || 0) + weight;
           }
         }
       } else {
-        const pos = s.unitKerja || 'Perawat';
-        posisiCounts[pos] = (posisiCounts[pos] || 0) + (s.jumlahResponden || 1);
+        posisiCounts['Tidak Diisi'] = (posisiCounts['Tidak Diisi'] || 0) + weight;
       }
     });
 
     const posisiData = Object.entries(posisiCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
-    let g1Data = Object.entries(g1TenureCounts).map(([name, value]) => ({ name, value }));
-    if (g1Data.length === 0) {
-      g1Data = [
-        { name: 'Kurang dari 1 tahun', value: Math.round(total * 0.1) },
-        { name: '1 hingga 5 tahun', value: Math.round(total * 0.4) },
-        { name: '6 hingga 10 tahun', value: Math.round(total * 0.3) },
-        { name: '11 tahun atau lebih', value: Math.round(total * 0.2) },
-      ];
-    }
-    let g2Data = Object.entries(g2TenureCounts).map(([name, value]) => ({ name, value }));
-    if (g2Data.length === 0) {
-      g2Data = [
-        { name: 'Kurang dari 1 tahun', value: Math.round(total * 0.15) },
-        { name: '1 hingga 5 tahun', value: Math.round(total * 0.45) },
-        { name: '6 hingga 10 tahun', value: Math.round(total * 0.25) },
-        { name: '11 tahun atau lebih', value: Math.round(total * 0.15) },
-      ];
-    }
-    let g3Data = Object.entries(g3WorkHoursCounts).map(([name, value]) => ({ name, value }));
-    if (g3Data.length === 0) {
-      g3Data = [
-        { name: 'Kurang dari 20 jam', value: Math.round(total * 0.05) },
-        { name: '20 hingga 39 jam', value: Math.round(total * 0.2) },
-        { name: '40 hingga 59 jam', value: Math.round(total * 0.6) },
-        { name: '60 jam atau lebih', value: Math.round(total * 0.15) },
-      ];
-    }
 
-    const optLangsung = 'YA, saya melakukan interaksi atau kontak langsung dengan pasien';
-    const optTidakLangsung = 'TIDAK, saya TIDAK melakukan interaksi atau kontak langsung dengan pasien';
+    const g1Order = ['Kurang dari 1 tahun', '1 hingga 5 tahun', '6 hingga 10 tahun', '11 tahun atau lebih'];
+    const g1Extra = Object.keys(g1TenureCounts).filter(k => !g1Order.includes(k));
+    const g1Data = [...g1Order, ...g1Extra]
+      .filter(name => (g1TenureCounts[name] || 0) > 0 || g1Order.includes(name))
+      .map(name => ({ name, value: g1TenureCounts[name] || 0 }));
+
+    const g2Order = ['Kurang dari 1 tahun', '1 hingga 5 tahun', '6 hingga 10 tahun', '11 tahun atau lebih'];
+    const g2Extra = Object.keys(g2TenureCounts).filter(k => !g2Order.includes(k));
+    const g2Data = [...g2Order, ...g2Extra]
+      .filter(name => (g2TenureCounts[name] || 0) > 0 || g2Order.includes(name))
+      .map(name => ({ name, value: g2TenureCounts[name] || 0 }));
+
+    const g3Order = ['Kurang dari 30 jam per minggu', '30 hingga 40 jam per minggu', 'Lebih dari 40 jam per minggu'];
+    const g3Extra = Object.keys(g3WorkHoursCounts).filter(k => !g3Order.includes(k));
+    const g3Data = [...g3Order, ...g3Extra]
+      .filter(name => (g3WorkHoursCounts[name] || 0) > 0 || g3Order.includes(name))
+      .map(name => ({ name, value: g3WorkHoursCounts[name] || 0 }));
+
     const countLangsung = g4InteractionCounts[optLangsung] || 0;
     const countTidak = g4InteractionCounts[optTidakLangsung] || 0;
-    let g4Data;
-    if (countLangsung === 0 && countTidak === 0) {
-      g4Data = [
-        { name: optLangsung, value: Math.round(total * 0.85) },
-        { name: optTidakLangsung, value: Math.round(total * 0.15) }
-      ];
-    } else {
-      g4Data = [
-        { name: optLangsung, value: countLangsung },
-        { name: optTidakLangsung, value: countTidak }
-      ];
-    }
+    const g4Data = [
+      { name: optLangsung, value: countLangsung },
+      { name: optTidakLangsung, value: countTidak }
+    ];
 
     const unitCounts: Record<string, number> = {};
     activeSurveys.forEach(s => {
       const unit = s.unitKerja || 'Instansi Umum';
-      unitCounts[unit] = (unitCounts[unit] || 0) + (s.jumlahResponden || 1);
+      unitCounts[unit] = (unitCounts[unit] || 0) + Math.max(1, Number(s.jumlahResponden) || 1);
     });
     const unitData = Object.entries(unitCounts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
 
@@ -858,6 +882,7 @@ export default function LaporanTab({
       let positive = 0;
 
       activeSurveys.forEach(survey => {
+        const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
         const raw = (survey.dimensiScores as any)?._rawAnswers;
         if (raw) {
           let ansVal: any = undefined;
@@ -867,19 +892,18 @@ export default function LaporanTab({
           else if (q.section === 'D') ansVal = raw.ansD?.[q.id];
           else if (q.section === 'F') ansVal = raw.ansF?.[q.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          totalValid++;
-
-          if ((q as any).isReversed) {
-            if (val === 1 || val === 2) positive++;
-          } else {
-            if (val === 4 || val === 5) positive++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          totalValid += weight;
+          if (classifyLikertAnswer(val, !!(q as any).isReversed) === 'positive') {
+            positive += weight;
           }
         } else {
-          const score = (survey.dimensiScores as any)?.[q.dim] || 3.5;
-          totalValid += 1;
-          if (score >= 4.0) positive++;
+          const rawScore = (survey.dimensiScores as any)?.[q.dim];
+          if (typeof rawScore === 'number' && rawScore > 0) {
+            totalValid += weight;
+            positive += weight * (scoreToPercent(rawScore) / 100);
+          }
         }
       });
 
@@ -897,74 +921,77 @@ export default function LaporanTab({
   }, [activeSurveys]);
 
   const avgHospitalScore = useMemo(() => {
-    return hospitalItemScores.length > 0 
-      ? (hospitalItemScores.reduce((acc, curr) => acc + curr.score, 0) / hospitalItemScores.length) 
-      : 0;
-  }, [hospitalItemScores]);
+    return overallAverage;
+  }, [overallAverage]);
 
   const calculateQuestionStats = useCallback((q: any) => {
     let pos = 0, neu = 0, neg = 0, missing = 0;
-    
+    let totalRespondents = 0;
+
     activeSurveys.forEach(s => {
-      const raw = (s.dimensiScores as any)?._rawAnswers || {};
-      const ansKey = 'ans' + q.section;
-      const val = raw[ansKey] ? raw[ansKey][q.id] : undefined;
-      
-      if (val === undefined || val === null || val === 9) {
-        missing++;
-      } else {
-        const numVal = Number(val);
-        if (q.isReversed) {
-          if (numVal === 1 || numVal === 2) pos++;
-          else if (numVal === 3) neu++;
-          else if (numVal === 4 || numVal === 5) neg++;
+      const weight = Math.max(1, Number(s.jumlahResponden) || 1);
+      totalRespondents += weight;
+      const raw = (s.dimensiScores as any)?._rawAnswers;
+      if (raw) {
+        const ansKey = 'ans' + q.section;
+        const rawVal = raw[ansKey] ? raw[ansKey][q.id] : undefined;
+        const numVal = parseValidLikertAnswer(rawVal);
+
+        if (numVal === null) {
+          missing += weight;
         } else {
-          if (numVal === 4 || numVal === 5) pos++;
-          else if (numVal === 3) neu++;
-          else if (numVal === 1 || numVal === 2) neg++;
+          const cls = classifyLikertAnswer(numVal, !!q.isReversed);
+          if (cls === 'positive') pos += weight;
+          else if (cls === 'neutral') neu += weight;
+          else neg += weight;
         }
+      } else {
+        missing += weight;
       }
     });
-    
-    const total = activeSurveys.length;
+
+    // Official AHRQ SOPS v2.0: exclude N/A (9) & missing from positive/neutral/negative denominator
+    const valid = pos + neu + neg;
     let posPercent = 0, neuPercent = 0, negPercent = 0, missingPercent = 0;
-    
-    if (total > 0) {
-      posPercent = Math.round((pos / total) * 100);
-      neuPercent = Math.round((neu / total) * 100);
-      negPercent = Math.round((neg / total) * 100);
-      missingPercent = 100 - posPercent - neuPercent - negPercent;
-      if (missingPercent < 0) missingPercent = 0;
+    const exactPosPercent = valid > 0 ? (pos / valid) * 100 : 0;
+
+    if (valid > 0) {
+      posPercent = Math.round(exactPosPercent);
+      neuPercent = Math.round((neu / valid) * 100);
+      negPercent = Math.max(0, 100 - posPercent - neuPercent);
     }
-    
-    return { pos, neu, neg, missing, total, posPercent, neuPercent, negPercent, missingPercent };
+    if (totalRespondents > 0) {
+      missingPercent = Math.round((missing / totalRespondents) * 100);
+    }
+
+    return { pos, neu, neg, missing, valid, total: valid, totalRespondents, posPercent, exactPosPercent, neuPercent, negPercent, missingPercent };
   }, [activeSurveys]);
 
   const getDimensionStatus = (percent: number) => {
-    if (percent >= 80) return { label: 'Sangat Baik', color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200' };
-    if (percent >= 70) return { label: 'Baik', color: 'text-blue-700', bg: 'bg-blue-50', border: 'border-blue-200' };
-    if (percent >= 50) return { label: 'Cukup', color: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200' };
+    if (percent >= 75) return { label: 'Sangat Baik', color: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200' };
+    if (percent >= 50) return { label: 'Perlu Peningkatan', color: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200' };
     return { label: 'Perlu Perbaikan', color: 'text-rose-700', bg: 'bg-rose-50', border: 'border-rose-200' };
   };
 
   const positionDimensionScores = useMemo(() => {
-    const dimStatsMap: Record<string, Record<string, { positive: number; valid: number }>> = {};
+    const dimStatsMap: Record<string, Record<string, Record<string, { positive: number; valid: number }>>> = {};
     Object.keys(DIMENSI_INFO).forEach(dimId => {
       dimStatsMap[dimId] = {};
       demografiStats.posisiData.forEach(pos => {
-        dimStatsMap[dimId][pos.name] = { positive: 0, valid: 0 };
+        dimStatsMap[dimId][pos.name] = {};
       });
     });
 
     activeSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
-      const posName = raw ? (raw.posisiStaf || 'Lainnya') : (survey.unitKerja || 'Perawat');
+      const posName = raw ? (raw.posisiStaf || 'Lainnya') : 'Tidak Diisi';
 
       Object.keys(DIMENSI_INFO).forEach(dimId => {
         if (!dimStatsMap[dimId][posName]) {
-          dimStatsMap[dimId][posName] = { positive: 0, valid: 0 };
+          dimStatsMap[dimId][posName] = {};
         }
-        const target = dimStatsMap[dimId][posName];
+        const itemMap = dimStatsMap[dimId][posName];
 
         if (raw) {
           DIMENSI_ITEMS[dimId].forEach(item => {
@@ -975,21 +1002,26 @@ export default function LaporanTab({
             else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
             else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-            if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-            const val = Number(ansVal);
-            target.valid++;
-            if (item.isReversed) {
-              if (val === 1 || val === 2) target.positive++;
-            } else {
-              if (val === 4 || val === 5) target.positive++;
+            const val = parseValidLikertAnswer(ansVal);
+            if (val === null) return;
+            const key = `${item.section}${item.id}`;
+            if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+            itemMap[key].valid += weight;
+            if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+              itemMap[key].positive += weight;
             }
           });
         } else {
-          const score = (survey.dimensiScores as any)?.[dimId] || 3.0;
-          const posRate = scoreToPercent(score);
-          const expectedAnswers = DIMENSI_ITEMS[dimId].length * (survey.jumlahResponden || 1);
-          target.valid += expectedAnswers;
-          target.positive += Math.round(expectedAnswers * (posRate / 100));
+          const score = (survey.dimensiScores as any)?.[dimId];
+          if (typeof score === 'number' && score > 0) {
+            const posFrac = scoreToPercent(score) / 100;
+            DIMENSI_ITEMS[dimId].forEach(item => {
+              const key = `${item.section}${item.id}`;
+              if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+              itemMap[key].valid += weight;
+              itemMap[key].positive += weight * posFrac;
+            });
+          }
         }
       });
     });
@@ -1002,31 +1034,37 @@ export default function LaporanTab({
         kode: info.kode,
       };
       demografiStats.posisiData.forEach(pos => {
-        const stat = dimStatsMap[dimId]?.[pos.name];
-        result[pos.name] = stat && stat.valid > 0 ? parseFloat(((stat.positive / stat.valid) * 100).toFixed(1)) : 0;
+        const itemMap = dimStatsMap[dimId]?.[pos.name] || {};
+        const itemPcts = Object.values(itemMap)
+          .filter((st) => st.valid > 0)
+          .map((st) => (st.positive / st.valid) * 100);
+        result[pos.name] = itemPcts.length > 0
+          ? parseFloat((itemPcts.reduce((a, b) => a + b, 0) / itemPcts.length).toFixed(1))
+          : null;
       });
       return result;
     });
   }, [activeSurveys, demografiStats.posisiData]);
 
   const unitDimensionScores = useMemo(() => {
-    const dimStatsMap: Record<string, Record<string, { positive: number; valid: number }>> = {};
+    const dimStatsMap: Record<string, Record<string, Record<string, { positive: number; valid: number }>>> = {};
     Object.keys(DIMENSI_INFO).forEach(dimId => {
       dimStatsMap[dimId] = {};
       demografiStats.unitData.forEach(u => {
-        dimStatsMap[dimId][u.name] = { positive: 0, valid: 0 };
+        dimStatsMap[dimId][u.name] = {};
       });
     });
 
     activeSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       const unitName = survey.unitKerja || 'Instansi Umum';
 
       Object.keys(DIMENSI_INFO).forEach(dimId => {
         if (!dimStatsMap[dimId][unitName]) {
-          dimStatsMap[dimId][unitName] = { positive: 0, valid: 0 };
+          dimStatsMap[dimId][unitName] = {};
         }
-        const target = dimStatsMap[dimId][unitName];
+        const itemMap = dimStatsMap[dimId][unitName];
 
         if (raw) {
           DIMENSI_ITEMS[dimId].forEach(item => {
@@ -1037,21 +1075,26 @@ export default function LaporanTab({
             else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
             else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-            if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-            const val = Number(ansVal);
-            target.valid++;
-            if (item.isReversed) {
-              if (val === 1 || val === 2) target.positive++;
-            } else {
-              if (val === 4 || val === 5) target.positive++;
+            const val = parseValidLikertAnswer(ansVal);
+            if (val === null) return;
+            const key = `${item.section}${item.id}`;
+            if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+            itemMap[key].valid += weight;
+            if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+              itemMap[key].positive += weight;
             }
           });
         } else {
-          const score = (survey.dimensiScores as any)?.[dimId] || 3.0;
-          const posRate = scoreToPercent(score);
-          const expectedAnswers = DIMENSI_ITEMS[dimId].length * (survey.jumlahResponden || 1);
-          target.valid += expectedAnswers;
-          target.positive += Math.round(expectedAnswers * (posRate / 100));
+          const score = (survey.dimensiScores as any)?.[dimId];
+          if (typeof score === 'number' && score > 0) {
+            const posFrac = scoreToPercent(score) / 100;
+            DIMENSI_ITEMS[dimId].forEach(item => {
+              const key = `${item.section}${item.id}`;
+              if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+              itemMap[key].valid += weight;
+              itemMap[key].positive += weight * posFrac;
+            });
+          }
         }
       });
     });
@@ -1064,32 +1107,38 @@ export default function LaporanTab({
         kode: info.kode,
       };
       demografiStats.unitData.forEach(u => {
-        const stat = dimStatsMap[dimId]?.[u.name];
-        result[u.name] = stat && stat.valid > 0 ? parseFloat(((stat.positive / stat.valid) * 100).toFixed(1)) : 0;
+        const itemMap = dimStatsMap[dimId]?.[u.name] || {};
+        const itemPcts = Object.values(itemMap)
+          .filter((st) => st.valid > 0)
+          .map((st) => (st.positive / st.valid) * 100);
+        result[u.name] = itemPcts.length > 0
+          ? parseFloat((itemPcts.reduce((a, b) => a + b, 0) / itemPcts.length).toFixed(1))
+          : null;
       });
       return result;
     });
   }, [activeSurveys, demografiStats.unitData]);
 
   const tenureDimensionScores = useMemo(() => {
-    const dimStatsMap: Record<string, Record<string, { positive: number; valid: number }>> = {};
+    const dimStatsMap: Record<string, Record<string, Record<string, { positive: number; valid: number }>>> = {};
     Object.keys(DIMENSI_INFO).forEach(dimId => {
       dimStatsMap[dimId] = {};
       demografiStats.g1Data.forEach(g1 => {
-        dimStatsMap[dimId][g1.name] = { positive: 0, valid: 0 };
+        dimStatsMap[dimId][g1.name] = {};
       });
     });
 
     activeSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (!raw) return;
       const g1Name = raw.ansG?.[1] || 'Tidak diisi';
 
       Object.keys(DIMENSI_INFO).forEach(dimId => {
         if (!dimStatsMap[dimId][g1Name]) {
-          dimStatsMap[dimId][g1Name] = { positive: 0, valid: 0 };
+          dimStatsMap[dimId][g1Name] = {};
         }
-        const target = dimStatsMap[dimId][g1Name];
+        const itemMap = dimStatsMap[dimId][g1Name];
 
         DIMENSI_ITEMS[dimId].forEach(item => {
           let ansVal: any = undefined;
@@ -1099,13 +1148,13 @@ export default function LaporanTab({
           else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
           else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          target.valid++;
-          if (item.isReversed) {
-            if (val === 1 || val === 2) target.positive++;
-          } else {
-            if (val === 4 || val === 5) target.positive++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          const key = `${item.section}${item.id}`;
+          if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+          itemMap[key].valid += weight;
+          if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+            itemMap[key].positive += weight;
           }
         });
       });
@@ -1119,32 +1168,38 @@ export default function LaporanTab({
         kode: info.kode,
       };
       demografiStats.g1Data.forEach(g1 => {
-        const stat = dimStatsMap[dimId]?.[g1.name];
-        result[g1.name] = stat && stat.valid > 0 ? parseFloat(((stat.positive / stat.valid) * 100).toFixed(1)) : 0;
+        const itemMap = dimStatsMap[dimId]?.[g1.name] || {};
+        const itemPcts = Object.values(itemMap)
+          .filter((st) => st.valid > 0)
+          .map((st) => (st.positive / st.valid) * 100);
+        result[g1.name] = itemPcts.length > 0
+          ? parseFloat((itemPcts.reduce((a, b) => a + b, 0) / itemPcts.length).toFixed(1))
+          : null;
       });
       return result;
     });
   }, [activeSurveys, demografiStats.g1Data]);
 
   const workHoursDimensionScores = useMemo(() => {
-    const dimStatsMap: Record<string, Record<string, { positive: number; valid: number }>> = {};
+    const dimStatsMap: Record<string, Record<string, Record<string, { positive: number; valid: number }>>> = {};
     Object.keys(DIMENSI_INFO).forEach(dimId => {
       dimStatsMap[dimId] = {};
       demografiStats.g3Data.forEach(g3 => {
-        dimStatsMap[dimId][g3.name] = { positive: 0, valid: 0 };
+        dimStatsMap[dimId][g3.name] = {};
       });
     });
 
     activeSurveys.forEach(survey => {
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (!raw) return;
       const g3Name = raw.ansG?.[3] || 'Tidak diisi';
 
       Object.keys(DIMENSI_INFO).forEach(dimId => {
         if (!dimStatsMap[dimId][g3Name]) {
-          dimStatsMap[dimId][g3Name] = { positive: 0, valid: 0 };
+          dimStatsMap[dimId][g3Name] = {};
         }
-        const target = dimStatsMap[dimId][g3Name];
+        const itemMap = dimStatsMap[dimId][g3Name];
 
         DIMENSI_ITEMS[dimId].forEach(item => {
           let ansVal: any = undefined;
@@ -1154,13 +1209,13 @@ export default function LaporanTab({
           else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
           else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          target.valid++;
-          if (item.isReversed) {
-            if (val === 1 || val === 2) target.positive++;
-          } else {
-            if (val === 4 || val === 5) target.positive++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+          const key = `${item.section}${item.id}`;
+          if (!itemMap[key]) itemMap[key] = { positive: 0, valid: 0 };
+          itemMap[key].valid += weight;
+          if (classifyLikertAnswer(val, item.isReversed) === 'positive') {
+            itemMap[key].positive += weight;
           }
         });
       });
@@ -1174,8 +1229,13 @@ export default function LaporanTab({
         kode: info.kode,
       };
       demografiStats.g3Data.forEach(g3 => {
-        const stat = dimStatsMap[dimId]?.[g3.name];
-        result[g3.name] = stat && stat.valid > 0 ? parseFloat(((stat.positive / stat.valid) * 100).toFixed(1)) : 0;
+        const itemMap = dimStatsMap[dimId]?.[g3.name] || {};
+        const itemPcts = Object.values(itemMap)
+          .filter((st) => st.valid > 0)
+          .map((st) => (st.positive / st.valid) * 100);
+        result[g3.name] = itemPcts.length > 0
+          ? parseFloat((itemPcts.reduce((a, b) => a + b, 0) / itemPcts.length).toFixed(1))
+          : null;
       });
       return result;
     });
@@ -1195,12 +1255,14 @@ export default function LaporanTab({
 
   const itemLevelStrengths = useMemo(() => {
     return [...hospitalItemScores]
+      .filter(item => item.totalValid > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
   }, [hospitalItemScores]);
 
   const itemLevelWeaknesses = useMemo(() => {
     return [...hospitalItemScores]
+      .filter(item => item.totalValid > 0)
       .sort((a, b) => a.score - b.score)
       .slice(0, 3);
   }, [hospitalItemScores]);
@@ -1230,18 +1292,21 @@ export default function LaporanTab({
 
   const demografiNarrative = useMemo(() => {
     const totalResp = demografiStats.total;
-    const topPos = demografiStats.posisiData?.[0]?.name || "Perawat";
+    const topPos = demografiStats.posisiData?.[0]?.name || "-";
     const topPosVal = demografiStats.posisiData?.[0]?.value || 0;
     const secondPos = demografiStats.posisiData?.[1]?.name || "";
     const secondPosVal = demografiStats.posisiData?.[1]?.value || 0;
-    
-    const topUnit = demografiStats.unitData?.[0]?.name || "Instansi Umum";
+
+    const topUnit = demografiStats.unitData?.[0]?.name || "-";
     const topUnitVal = demografiStats.unitData?.[0]?.value || 0;
     const secondUnit = demografiStats.unitData?.[1]?.name || "";
     const secondUnitVal = demografiStats.unitData?.[1]?.value || 0;
-    
-    const topTenure = demografiStats.g1Data?.[0]?.name || "1 hingga 5 tahun";
-    const topTenureVal = demografiStats.g1Data?.[0]?.value || 0;
+
+    const sortedG1 = [...(demografiStats.g1Data || [])]
+      .filter(item => item.value > 0)
+      .sort((a, b) => b.value - a.value);
+    const topTenure = sortedG1[0]?.name || "-";
+    const topTenureVal = sortedG1[0]?.value || 0;
 
     return {
       totalResp,
@@ -1258,144 +1323,119 @@ export default function LaporanTab({
     };
   }, [demografiStats]);
 
-  // Overall Safety Rating Distribution
+  // Overall Safety Rating Distribution (Bagian E: 5=Luar Biasa, 4=Sangat Baik, 3=Baik, 2=Biasa, 1=Buruk)
   const safetyRatingData = useMemo(() => {
-    let sangatBaik = 0, baik = 0, cukup = 0, kurang = 0, sangatKurang = 0;
+    let luarBiasa = 0, sangatBaik = 0, baik = 0, biasa = 0, buruk = 0;
     let totalValid = 0;
 
     activeSurveys.forEach(s => {
       const raw = (s.dimensiScores as any)?._rawAnswers || (s as any)._rawAnswers;
-      const cnt = s.jumlahResponden || 1;
-      
+      const cnt = Math.max(1, Number(s.jumlahResponden) || 1);
+
       let val: number | null = null;
-      if (raw && raw.ansE !== undefined && raw.ansE !== null && raw.ansE !== 9) {
-        if (typeof raw.ansE === 'number') {
-          val = raw.ansE;
-        } else if (typeof raw.ansE === 'string') {
-          const parsed = parseInt(raw.ansE, 10);
-          if (!isNaN(parsed) && parsed >= 1 && parsed <= 5) val = parsed;
-        } else if (typeof raw.ansE === 'object' && raw.ansE !== null) {
-          const v = raw.ansE[1] || raw.ansE['1'] || Object.values(raw.ansE)[0];
-          const parsed = parseInt(String(v), 10);
-          if (!isNaN(parsed) && parsed >= 1 && parsed <= 5) val = parsed;
+      if (raw && raw.ansE !== undefined && raw.ansE !== null) {
+        if (typeof raw.ansE === 'object') {
+          const v = raw.ansE[1] ?? raw.ansE['1'] ?? Object.values(raw.ansE)[0];
+          val = parseValidLikertAnswer(v);
+        } else {
+          val = parseValidLikertAnswer(raw.ansE);
         }
       }
 
       if (val === null && (s as any).ansE !== undefined && (s as any).ansE !== null) {
-        const parsed = parseInt(String((s as any).ansE), 10);
-        if (!isNaN(parsed) && parsed >= 1 && parsed <= 5) val = parsed;
+        val = parseValidLikertAnswer((s as any).ansE);
       }
 
-      if (val !== null && val >= 1 && val <= 5) {
+      if (val !== null) {
         totalValid += cnt;
-        if (val === 5) sangatBaik += cnt;
-        else if (val === 4) baik += cnt;
-        else if (val === 3) cukup += cnt;
-        else if (val === 2) kurang += cnt;
-        else if (val === 1) sangatKurang += cnt;
+        if (val === 5) luarBiasa += cnt;
+        else if (val === 4) sangatBaik += cnt;
+        else if (val === 3) baik += cnt;
+        else if (val === 2) biasa += cnt;
+        else if (val === 1) buruk += cnt;
       } else {
         const scoreE1 = (s.dimensiScores as any)?.E1;
-        if (typeof scoreE1 === 'number' && scoreE1 > 0) {
+        if (typeof scoreE1 === 'number' && scoreE1 >= 1 && scoreE1 <= 5) {
           totalValid += cnt;
           const rounded = Math.min(5, Math.max(1, Math.round(scoreE1)));
-          if (rounded === 5) sangatBaik += cnt;
-          else if (rounded === 4) baik += cnt;
-          else if (rounded === 3) cukup += cnt;
-          else if (rounded === 2) kurang += cnt;
-          else if (rounded === 1) sangatKurang += cnt;
+          if (rounded === 5) luarBiasa += cnt;
+          else if (rounded === 4) sangatBaik += cnt;
+          else if (rounded === 3) baik += cnt;
+          else if (rounded === 2) biasa += cnt;
+          else if (rounded === 1) buruk += cnt;
         }
       }
     });
 
-    if (totalValid === 0) {
-      // Fallback default distribution matching AnalisaDataTab default benchmark
-      const total = totalActual || 100;
-      sangatBaik = Math.round(total * 0.28);
-      baik = Math.round(total * 0.39);
-      cukup = Math.round(total * 0.23);
-      kurang = Math.round(total * 0.09);
-      sangatKurang = Math.max(0, total - (sangatBaik + baik + cukup + kurang));
-      totalValid = total;
-    }
-
-    const sangBaikPct = totalValid > 0 ? (sangatBaik / totalValid) * 100 : 0;
+    const luarBiasaPct = totalValid > 0 ? (luarBiasa / totalValid) * 100 : 0;
+    const sangatBaikPct = totalValid > 0 ? (sangatBaik / totalValid) * 100 : 0;
     const baikPct = totalValid > 0 ? (baik / totalValid) * 100 : 0;
-    const cukupPct = totalValid > 0 ? (cukup / totalValid) * 100 : 0;
-    const kurangPct = totalValid > 0 ? (kurang / totalValid) * 100 : 0;
-    const sangatKurangPct = totalValid > 0 ? (sangatKurang / totalValid) * 100 : 0;
-    const positivePct = sangBaikPct + baikPct;
+    const biasaPct = totalValid > 0 ? (biasa / totalValid) * 100 : 0;
+    const burukPct = totalValid > 0 ? (buruk / totalValid) * 100 : 0;
+    const positivePct = luarBiasaPct + sangatBaikPct;
 
     return {
       totalValid,
       distribution: [
-        { name: 'Sangat Baik', count: sangatBaik, percentageVal: sangBaikPct, percentage: `${sangBaikPct.toFixed(1)}%` },
+        { name: 'Luar Biasa', count: luarBiasa, percentageVal: luarBiasaPct, percentage: `${luarBiasaPct.toFixed(1)}%` },
+        { name: 'Sangat Baik', count: sangatBaik, percentageVal: sangatBaikPct, percentage: `${sangatBaikPct.toFixed(1)}%` },
         { name: 'Baik', count: baik, percentageVal: baikPct, percentage: `${baikPct.toFixed(1)}%` },
-        { name: 'Cukup', count: cukup, percentageVal: cukupPct, percentage: `${cukupPct.toFixed(1)}%` },
-        { name: 'Kurang', count: kurang, percentageVal: kurangPct, percentage: `${kurangPct.toFixed(1)}%` },
-        { name: 'Sangat Kurang', count: sangatKurang, percentageVal: sangatKurangPct, percentage: `${sangatKurangPct.toFixed(1)}%` }
+        { name: 'Biasa', count: biasa, percentageVal: biasaPct, percentage: `${biasaPct.toFixed(1)}%` },
+        { name: 'Buruk', count: buruk, percentageVal: burukPct, percentage: `${burukPct.toFixed(1)}%` }
       ],
       positivePct
     };
-  }, [activeSurveys, totalActual]);
+  }, [activeSurveys]);
 
-  // Reported Events Distribution (Integrated with D3: Jumlah Insiden Keselamatan Pasien Yang Dilaporkan)
+  // Reported Events Distribution (Strictly from D3: Jumlah Insiden Keselamatan Pasien Yang Dilaporkan)
   const reportedEventsData = useMemo(() => {
     let tda = 0, r12 = 0, r35 = 0, r610 = 0, r11p = 0;
     let totalValid = 0;
 
     activeSurveys.forEach(s => {
       const raw = (s.dimensiScores as any)?._rawAnswers || (s as any)._rawAnswers;
-      const cnt = s.jumlahResponden || 1;
-      let val: any = null;
-      if (raw) {
-        val = raw.ansD?.[3] || raw.ansD?.[1] || raw.ansD;
-      }
-      if (val !== null && val !== undefined) {
+      const cnt = Math.max(1, Number(s.jumlahResponden) || 1);
+      const val = raw ? raw.ansD?.[3] : null;
+      if (val === null || val === undefined || val === '') return;
+
+      const sVal = String(val).trim();
+      if (sVal === 'Tidak ada' || sVal === 'Tidak Pernah' || sVal === '1') {
+        tda += cnt;
         totalValid += cnt;
-        if (val === 'Tidak ada' || val === 'Tidak Pernah' || val === 1 || val === '1') {
-          tda += cnt;
-        } else if (val === '1 sampai 2' || val === '1–2 Kejadian' || val === 2 || val === '2') {
-          r12 += cnt;
-        } else if (val === '3 sampai 5' || val === '3–5 Kejadian' || val === 3 || val === '3') {
-          r35 += cnt;
-        } else if (val === '6 hingga 10' || val === '6 sampai 10' || val === '6–10 Kejadian' || val === 4 || val === '4') {
-          r610 += cnt;
-        } else if (val === '11 atau lebih' || val === '≥11 Kejadian' || val === 5 || val === '5') {
-          r11p += cnt;
-        } else {
-          tda += Math.round(cnt * 0.55);
-          r12 += Math.round(cnt * 0.26);
-          r35 += Math.round(cnt * 0.13);
-          r610 += Math.round(cnt * 0.04);
-          r11p += Math.max(0, cnt - Math.round(cnt * 0.98));
-        }
-      } else {
-        tda += Math.round(cnt * 0.55);
-        r12 += Math.round(cnt * 0.26);
-        r35 += Math.round(cnt * 0.13);
-        r610 += Math.round(cnt * 0.04);
-        r11p += Math.max(0, cnt - Math.round(cnt * 0.98));
+      } else if (sVal === '1 sampai 2' || sVal === '1–2 Kejadian' || sVal === '2') {
+        r12 += cnt;
+        totalValid += cnt;
+      } else if (sVal === '3 sampai 5' || sVal === '3–5 Kejadian' || sVal === '3') {
+        r35 += cnt;
+        totalValid += cnt;
+      } else if (sVal === '6 hingga 10' || sVal === '6 sampai 10' || sVal === '6–10 Kejadian' || sVal === '4') {
+        r610 += cnt;
+        totalValid += cnt;
+      } else if (sVal === '11 atau lebih' || sVal === '≥11 Kejadian' || sVal === '5') {
+        r11p += cnt;
+        totalValid += cnt;
       }
     });
 
-    const total = (tda + r12 + r35 + r610 + r11p) || totalActual || 1;
-    const reportedAnyPct = total > 0 ? (((total - tda)) / total) * 100 : 0;
+    const pct = (n: number) => (totalValid > 0 ? (n / totalValid) * 100 : 0);
+    const reportedAnyPct = totalValid > 0 ? ((totalValid - tda) / totalValid) * 100 : 0;
 
     return {
+      totalValid,
       distribution: [
-        { name: 'Tidak Pernah', count: tda, percentageVal: (tda / total) * 100, percentage: `${((tda / total) * 100).toFixed(1)}%` },
-        { name: '1–2 Kejadian', count: r12, percentageVal: (r12 / total) * 100, percentage: `${((r12 / total) * 100).toFixed(1)}%` },
-        { name: '3–5 Kejadian', count: r35, percentageVal: (r35 / total) * 100, percentage: `${((r35 / total) * 100).toFixed(1)}%` },
-        { name: '6–10 Kejadian', count: r610, percentageVal: (r610 / total) * 100, percentage: `${((r610 / total) * 100).toFixed(1)}%` },
-        { name: '≥11 Kejadian', count: r11p, percentageVal: (r11p / total) * 100, percentage: `${((r11p / total) * 100).toFixed(1)}%` }
+        { name: 'Tidak Pernah', count: tda, percentageVal: pct(tda), percentage: `${pct(tda).toFixed(1)}%` },
+        { name: '1–2 Kejadian', count: r12, percentageVal: pct(r12), percentage: `${pct(r12).toFixed(1)}%` },
+        { name: '3–5 Kejadian', count: r35, percentageVal: pct(r35), percentage: `${pct(r35).toFixed(1)}%` },
+        { name: '6–10 Kejadian', count: r610, percentageVal: pct(r610), percentage: `${pct(r610).toFixed(1)}%` },
+        { name: '≥11 Kejadian', count: r11p, percentageVal: pct(r11p), percentage: `${pct(r11p).toFixed(1)}%` }
       ],
       reportedAnyPct
     };
-  }, [activeSurveys, totalActual]);
+  }, [activeSurveys]);
 
   const safetyRatingHighestCat = useMemo(() => {
-    if (!safetyRatingData.distribution || safetyRatingData.distribution.length === 0) {
-      return { name: 'Baik', count: 0, percentage: '0%' };
+    if (!safetyRatingData.distribution || safetyRatingData.distribution.length === 0 || safetyRatingData.totalValid === 0) {
+      return { name: '-', count: 0, percentage: '0.0%' };
     }
     let maxItem = safetyRatingData.distribution[0];
     safetyRatingData.distribution.forEach(item => {
@@ -1407,8 +1447,8 @@ export default function LaporanTab({
   }, [safetyRatingData]);
 
   const reportedEventsHighestCat = useMemo(() => {
-    if (!reportedEventsData.distribution || reportedEventsData.distribution.length === 0) {
-      return { name: 'Tidak Pernah', count: 0, percentage: '0%' };
+    if (!reportedEventsData.distribution || reportedEventsData.distribution.length === 0 || reportedEventsData.totalValid === 0) {
+      return { name: '-', count: 0, percentage: '0.0%' };
     }
     let maxItem = reportedEventsData.distribution[0];
     reportedEventsData.distribution.forEach(item => {
@@ -1544,11 +1584,25 @@ export default function LaporanTab({
     const posUnits: Record<string, number> = {};
     const posPositions: Record<string, number> = {};
 
+    const isPlaceholderComment = (rawText: string) => {
+      const normalized = rawText.toLowerCase().trim().replace(/[.!]+$/, '');
+      return (
+        normalized === '' ||
+        normalized === '-' ||
+        normalized === '--' ||
+        normalized === 'tidak ada' ||
+        normalized === 'nihil' ||
+        normalized === 'tidak ada komentar' ||
+        normalized === 'tidak ada saran' ||
+        normalized === 'tidak ada komentar atau saran tambahan'
+      );
+    };
+
     activeSurveys.forEach(survey => {
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       const text = (survey as any).komentar || raw?.komentar || raw?.bagian_h || raw?.bagianH || (survey.dimensiScores as any)?.komentar || '';
-      
-      if (text && typeof text === 'string' && text.trim().length > 0) {
+
+      if (text && typeof text === 'string' && !isPlaceholderComment(text)) {
         total++;
         if (isPositiveComment(text)) {
           positiveCount++;
@@ -1560,8 +1614,8 @@ export default function LaporanTab({
       }
     });
 
-    const topPosUnit = Object.entries(posUnits).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Unit Pelayanan';
-    const topPosPosition = Object.entries(posPositions).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Tenaga Kesehatan';
+    const topPosUnit = Object.entries(posUnits).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const topPosPosition = Object.entries(posPositions).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
     const constructiveCount = total - positiveCount;
     const positivePercentage = total > 0 ? (positiveCount / total) * 100 : 0;
@@ -1569,14 +1623,24 @@ export default function LaporanTab({
 
     const currentYearStr = selectedYear === 'Semua Tahun' ? new Date().getFullYear().toString() : selectedYear;
 
-    const analysisText = `Berdasarkan analisis kualitatif dari total ${total} komentar responden pada survei budaya keselamatan pasien tahun ${currentYearStr} di ${activeHospitalName}, secara otomatis terfilter ${positiveCount} komentar positif (${positivePercentage.toFixed(1)}% dari keseluruhan komentar). Apresiasi positif terbanyak disampaikan oleh staf dari kelompok posisi ${topPosPosition} di ${topPosUnit}, yang menyoroti aspek kekuatan seperti tingginya rasa kekeluargaan, kerjasama tim yang kompak, komunikasi yang suportif, serta komitmen pimpinan dalam menjaga keselamatan pasien.`;
+    const analysisText = total === 0
+      ? ''
+      : positiveCount > 0
+        ? `Berdasarkan analisis kualitatif dari total ${total} komentar responden pada survei budaya keselamatan pasien tahun ${currentYearStr} di ${activeHospitalName}, teridentifikasi ${positiveCount} komentar positif (${positivePercentage.toFixed(1)}%) dan ${constructiveCount} saran/masukan konstruktif (${constructivePercentage.toFixed(1)}%). Apresiasi positif terbanyak disampaikan oleh staf dari kelompok posisi ${topPosPosition || 'staf rumah sakit'} di ${topPosUnit || 'unit pelayanan'}, yang mencerminkan dukungan positif terhadap kerja sama tim, komunikasi, dan keselamatan pasien.`
+        : `Berdasarkan analisis kualitatif dari total ${total} komentar responden pada survei budaya keselamatan pasien tahun ${currentYearStr} di ${activeHospitalName}, seluruh masukan (${constructiveCount} komentar / ${constructivePercentage.toFixed(1)}%) merupakan saran dan masukan konstruktif yang perlu ditindaklanjuti oleh manajemen untuk penguatan mutu dan keselamatan pasien.`;
 
-    const recs = [
-      `Pertahankan dan dokumentasikan praktik-praktik baik (best practices) yang telah diapresiasi oleh responden di unit "${topPosUnit}" untuk dijadikan percontohan di seluruh unit kerja ${activeHospitalName}.`,
-      `Berikan bentuk penghargaan atau apresiasi (Safety Recognition) secara berkala kepada tim dan pimpinan unit yang berhasil mempertahankan persepsi iklim kerja positif.`,
-      `Manfaatkan poin-poin apresiasi dari ${positiveCount} komentar positif responden sebagai materi 'Success Story' dalam kegiatan Safety Briefing dan Nurse Huddles untuk membangun motivasi tim.`,
-      `Sinergikan apresiasi positif staf dengan penyelesaian ${constructiveCount} masukan konstruktif guna menyempurnakan fasilitas, alur kerja, dan jaminan keselamatan secara berkelanjutan.`
-    ];
+    const recs = total === 0
+      ? []
+      : [
+          positiveCount > 0 && topPosUnit
+            ? `Pertahankan dan dokumentasikan praktik-praktik baik (best practices) yang telah diapresiasi oleh responden di unit "${topPosUnit}" untuk dijadikan percontohan di seluruh unit kerja ${activeHospitalName}.`
+            : `Tindaklanjuti seluruh ${constructiveCount} masukan konstruktif responden melalui pemetaan prioritas perbaikan per unit kerja di ${activeHospitalName}.`,
+          `Berikan bentuk penghargaan atau apresiasi (Safety Recognition) secara berkala kepada tim dan pimpinan unit yang berhasil mempertahankan persepsi iklim kerja positif.`,
+          positiveCount > 0
+            ? `Manfaatkan poin-poin apresiasi dari ${positiveCount} komentar positif responden sebagai materi 'Success Story' dalam kegiatan Safety Briefing dan Nurse Huddles untuk membangun motivasi tim.`
+            : `Libatkan perwakilan staf lintas unit dalam forum evaluasi berkala (Safety Briefing dan Huddles) guna membahas tindak lanjut masukan kualitatif responden.`,
+          `Sinergikan tindak lanjut atas ${constructiveCount} masukan konstruktif guna menyempurnakan fasilitas, alur kerja, dan jaminan keselamatan pasien secara berkelanjutan.`
+        ];
 
     return {
       total,
@@ -2651,8 +2715,8 @@ export default function LaporanTab({
                         <h4 className="font-semibold text-slate-800 mb-1">Ukuran Sampel</h4>
                         <p className="mt-0.5">Target jumlah responden mengikuti rekomendasi AHRQ:</p>
                         <ul className="list-disc pl-5 mt-0.5 space-y-0.5">
-                          <li>Jumlah Target Responden: <strong className="text-teal-700">{totalTarget}</strong></li>
-                          <li>Jumlah Responden Mengisi: <strong className="text-teal-700">{totalActual}</strong></li>
+                          <li>Jumlah Target Responden: <strong className="text-teal-700">{hasExplicitTarget ? totalTarget.toLocaleString('id-ID') : 'Belum diatur pada Pengaturan Link Survei'}</strong></li>
+                          <li>Jumlah Responden Mengisi: <strong className="text-teal-700">{totalActual.toLocaleString('id-ID')}</strong></li>
                           <li>Persentase Response Rate: <strong className="text-teal-700">{responseRateStr}</strong></li>
                         </ul>
                       </div>
@@ -2679,7 +2743,7 @@ export default function LaporanTab({
                         </ol>
                         <ul className="list-disc pl-5 mt-2 space-y-1">
                           <li>
-                            <strong>Tingkat Keselamatan Pasien Keseluruhan (Overall Patient Safety Rating):</strong> 1 item pertanyaan penilaian global dengan skala Likert 5 poin (Sangat Buruk, Buruk, Cukup, Baik, Sangat Baik).
+                            <strong>Tingkat Keselamatan Pasien Keseluruhan (Overall Patient Safety Rating):</strong> 1 item pertanyaan penilaian global dengan skala 5 tingkat (Buruk, Biasa, Baik, Sangat Baik, Luar Biasa).
                           </li>
                           <li>
                             <strong>Pertanyaan Demografi:</strong> Meliputi unit kerja utama, profesi/peran, lama bekerja di rumah sakit, lama bekerja di unit saat ini, serta jumlah jam kerja per minggu.
@@ -2752,18 +2816,19 @@ export default function LaporanTab({
                             </ul>
                           </li>
                           <li>
-                            <strong>Formula perhitungan respon positif dimensi:</strong>
-                            <div className="my-2 p-3 bg-teal-50 border border-teal-200 rounded-lg flex flex-col items-center justify-center">
+                            <strong>Formula perhitungan respon positif dimensi (Standar AHRQ SOPS® v2.0):</strong>
+                            <div className="my-2 p-3 bg-teal-50 border border-teal-200 rounded-lg flex flex-col items-center justify-center gap-1.5">
                               <div className="flex items-center gap-3 text-[10px] md:text-xs font-bold text-teal-950">
                                 <span className="whitespace-nowrap font-black uppercase text-teal-900">&ldquo;% Respon Positif Dimensi&rdquo;</span>
                                 <span className="text-teal-600 text-lg font-normal">=</span>
                                 <div className="flex flex-col items-center mx-1">
-                                  <span className="border-b border-teal-400 pb-1 px-3 text-center font-bold">Total Jawaban Positif pada Seluruh Item dalam Dimensi</span>
-                                  <span className="pt-1 px-3 text-center font-bold">Total Jawaban yang Terisi pada Seluruh Item dalam Dimensi</span>
+                                  <span className="border-b border-teal-400 pb-1 px-3 text-center font-bold">Jumlah (% Respon Positif Tiap Item Valid dalam Dimensi)</span>
+                                  <span className="pt-1 px-3 text-center font-bold">Jumlah Item Pertanyaan Valid dalam Dimensi</span>
                                 </div>
-                                <span className="text-teal-600 text-lg font-normal">×</span>
-                                <span className="font-black">100%</span>
                               </div>
+                              <p className="text-[9px] text-teal-800 font-medium text-center">
+                                *Persentase tiap item dihitung dari jawaban valid (skala 1–5); jawaban &ldquo;Tidak Tahu / Tidak Berlaku&rdquo; dikeluarkan dari penyebut.
+                              </p>
                             </div>
                           </li>
                           <li>
@@ -2771,7 +2836,7 @@ export default function LaporanTab({
                             <ul className="list-disc pl-5 mt-1 space-y-1 text-slate-700">
                               <li><strong>Area Keunggulan / Kekuatan (Strengths):</strong> Dimensi dengan persentase respon positif &ge;75%.</li>
                               <li><strong>Area Perlu Perbaikan (Areas for Improvement):</strong> Dimensi dengan persentase respon positif &lt;50%.</li>
-                              <li><strong>Area Sedang / Netral:</strong> Dimensi dengan persentase respon positif antara 50%-74%.</li>
+                              <li><strong>Area Sedang / Perlu Peningkatan:</strong> Dimensi dengan persentase respon positif antara 50%–74,9%.</li>
                             </ul>
                           </li>
                           <li>
@@ -2821,7 +2886,18 @@ export default function LaporanTab({
                               <div className="space-y-1.5 text-[10px] text-slate-700 leading-relaxed">
                                 <h4 className="font-bold text-slate-900 text-[11px]">3.1.1 Tingkat Partisipasi (Response Rate)</h4>
                                 <p className="text-slate-700 text-[10px] leading-relaxed text-justify">
-                                  Survei dilaksanakan pada periode <span className="font-semibold text-slate-900">{periodeSurvei}</span>. Dari total <span className="font-semibold text-slate-900">{totalTarget.toLocaleString('id-ID')}</span> kuesioner yang disebarkan ke seluruh unit kerja di <span className="font-semibold text-slate-900">{activeHospitalName}</span>, diperoleh kuesioner kembali dan memenuhi syarat untuk dianalisis sebanyak <span className="font-semibold text-slate-900">{totalActual.toLocaleString('id-ID')}</span> kuesioner. Dengan demikian, tingkat partisipasi (response rate) survei ini adalah sebesar <span className="font-bold text-teal-700">{responseRateStr}</span>. Tingkat partisipasi ini telah memenuhi ambang batas minimal yang direkomendasikan AHRQ (≥60%) sehingga representatif untuk menggambarkan budaya keselamatan pasien secara organisasi.
+                                  {hasExplicitTarget ? (
+                                    <>
+                                      Survei dilaksanakan pada periode <span className="font-semibold text-slate-900">{periodeSurvei}</span>. Dari total <span className="font-semibold text-slate-900">{totalTarget.toLocaleString('id-ID')}</span> target responden di seluruh unit kerja <span className="font-semibold text-slate-900">{activeHospitalName}</span>, diperoleh kuesioner kembali dan memenuhi syarat untuk dianalisis sebanyak <span className="font-semibold text-slate-900">{totalActual.toLocaleString('id-ID')}</span> kuesioner. Dengan demikian, tingkat partisipasi (response rate) survei ini adalah sebesar <span className="font-bold text-teal-700">{responseRateStr}</span>.{' '}
+                                      {responseRateNum >= 60
+                                        ? 'Tingkat partisipasi ini telah memenuhi ambang batas minimal yang direkomendasikan AHRQ (≥60%) sehingga representatif untuk menggambarkan budaya keselamatan pasien secara organisasi.'
+                                        : 'Tingkat partisipasi ini masih berada di bawah ambang batas minimal yang direkomendasikan AHRQ (≥60%), sehingga diperlukan penguatan sosialisasi dan keterlibatan staf pada pelaksanaan survei periode berikutnya.'}
+                                    </>
+                                  ) : (
+                                    <>
+                                      Survei dilaksanakan pada periode <span className="font-semibold text-slate-900">{periodeSurvei}</span>. Diperoleh kuesioner kembali dan memenuhi syarat untuk dianalisis sebanyak <span className="font-semibold text-slate-900">{totalActual.toLocaleString('id-ID')}</span> kuesioner dari seluruh unit kerja di <span className="font-semibold text-slate-900">{activeHospitalName}</span>. Target jumlah populasi responden belum diatur pada konfigurasi Link Survei, sehingga persentase response rate terhadap target belum dapat dibandingkan dengan ambang batas minimal AHRQ (≥60%).
+                                    </>
+                                  )}
                                 </p>
                               </div>
 
@@ -2974,9 +3050,8 @@ export default function LaporanTab({
                         <tbody className="font-medium">
                           {dimensionScores.map((row, i, arr) => {
                             const getBarColor = (val: number) => {
-                              if (val >= 85) return 'bg-blue-500';
-                              if (val >= 70) return 'bg-emerald-500';
-                              if (val >= 50) return 'bg-yellow-500';
+                              if (val >= 75) return 'bg-emerald-500';
+                              if (val >= 50) return 'bg-amber-500';
                               return 'bg-red-500';
                             };
                             const isLastRow = i === arr.length - 1;
@@ -2999,8 +3074,8 @@ export default function LaporanTab({
                                         <div className="absolute inset-0 bg-gradient-to-r from-transparent to-white/20"></div>
                                       </div>
                                     </div>
-                                    <span className="w-10 text-right font-extrabold text-slate-900 text-[10px] shrink-0">
-                                      {row.percentage.toFixed(0)}%
+                                    <span className="w-12 text-right font-extrabold text-slate-900 text-[10px] shrink-0">
+                                      {row.percentage.toFixed(1)}%
                                     </span>
                                   </div>
                                 </td>
@@ -3013,9 +3088,8 @@ export default function LaporanTab({
 
                     <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap gap-3.5 items-center justify-center text-[8px] font-bold text-slate-600">
                       <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-red-500"></div> &lt;50% (Perlu Perbaikan)</div>
-                      <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-yellow-500"></div> 50-69% (Cukup)</div>
-                      <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-emerald-500"></div> 70-84% (Baik)</div>
-                      <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-blue-500"></div> &ge;85% (Sangat Baik)</div>
+                      <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-amber-500"></div> 50–74,9% (Perlu Peningkatan)</div>
+                      <div className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-xs bg-emerald-500"></div> &ge;75% (Area Kekuatan)</div>
                     </div>
                   </div>
                 </section>
@@ -3213,12 +3287,23 @@ export default function LaporanTab({
                           Interpretasi & Analisa Data Otomatis
                         </h5>
                         <div className="text-[10px] text-slate-700 leading-relaxed text-justify space-y-1.5">
-                          <p>
-                            Hasil pengukuran tingkat keselamatan pasien secara keseluruhan (<em>overall safety rating</em>) oleh staf pada periode survei tahun <strong>{tahunSurvei}</strong> di <strong>{activeHospitalName}</strong> mencatatkan persentase respon positif sebesar <strong>{safetyRatingData.positivePct.toFixed(1)}%</strong> (kombinasi predikat Sangat Baik dan Baik). Mayoritas responden memberikan penilaian dominan pada kategori <strong>&ldquo;{safetyRatingHighestCat.name}&rdquo;</strong> yaitu mencapai <strong>{safetyRatingHighestCat.percentage}</strong>.
-                          </p>
-                          <p>
-                            Secara analitis, persepsi keselamatan pasien di tingkat unit kerja merupakan cerminan dari efektivitas standar operasional prosedur, iklim kepemimpinan klinis, serta ketersediaan sarana pendukung keselamatan. Capaian ini menunjukkan fondasi keselamatan pasien yang relatif baik, namun memerlukan penguatan berkelanjutan untuk menekan potensi eror klinis serta mendorong pencapaian target ideal nasional (&ge;80% respon positif).
-                          </p>
+                          {safetyRatingData.totalValid > 0 ? (
+                            <>
+                              <p>
+                                Hasil pengukuran tingkat keselamatan pasien secara keseluruhan (<em>overall safety rating</em>) oleh staf pada periode survei tahun <strong>{tahunSurvei}</strong> di <strong>{activeHospitalName}</strong> (N={safetyRatingData.totalValid.toLocaleString('id-ID')} responden valid) mencatatkan persentase respon positif sebesar <strong>{safetyRatingData.positivePct.toFixed(1)}%</strong> (kombinasi predikat Luar Biasa dan Sangat Baik). Mayoritas responden memberikan penilaian dominan pada kategori <strong>&ldquo;{safetyRatingHighestCat.name}&rdquo;</strong> yaitu mencapai <strong>{safetyRatingHighestCat.percentage}</strong>.
+                              </p>
+                              <p>
+                                Secara analitis, persepsi keselamatan pasien di tingkat unit kerja merupakan cerminan dari efektivitas standar operasional prosedur, iklim kepemimpinan klinis, serta ketersediaan sarana pendukung keselamatan.{' '}
+                                {safetyRatingData.positivePct >= 75
+                                  ? 'Capaian ini menunjukkan fondasi budaya keselamatan pasien yang kuat dan perlu dipertahankan secara konsisten.'
+                                  : 'Capaian ini memerlukan penguatan berkelanjutan untuk menekan potensi eror klinis serta mendorong peningkatan persepsi keselamatan pasien di seluruh unit kerja.'}
+                              </p>
+                            </>
+                          ) : (
+                            <p className="italic text-slate-500">
+                              Belum terdapat data penilaian tingkat keselamatan pasien keseluruhan (Bagian E) pada periode survei yang dipilih.
+                            </p>
+                          )}
                         </div>
                         
                         {/* Category Breakout Badges as solid robust HTML Table */}
@@ -3370,12 +3455,20 @@ export default function LaporanTab({
                           Interpretasi & Analisa Data Otomatis
                         </h5>
                         <div className="text-[10px] text-slate-700 leading-relaxed text-justify space-y-1.5">
-                          <p>
-                            Berdasarkan data frekuensi pelaporan insiden keselamatan pasien dalam 12 bulan terakhir (Tahun <strong>{tahunSurvei}</strong>) di <strong>{activeHospitalName}</strong>, proporsi staf yang aktif melaporkan insiden tercatat sebesar <strong>{reportedEventsData.reportedAnyPct.toFixed(1)}%</strong>. Distribusi jawaban responden menunjukkan kelompok dominan berada pada kategori <strong>&ldquo;{reportedEventsHighestCat.name}&rdquo;</strong> dengan persentase sebesar <strong>{reportedEventsHighestCat.percentage}</strong>.
-                          </p>
-                          <p>
-                            Analisis mendalam mengindikasikan bahwa frekuensi pelaporan sangat dipengaruhi oleh tingkat keterbukaan budaya organisasi. Dominasi kategori pelaporan yang rendah sering kali mengisyaratkan fenomena <em>underreporting</em>, di mana insiden medis (KNC/KTD) tidak tercatat akibat kekhawatiran staf akan sanksi (<em>blame culture</em>), alur pelaporan yang membingungkan, atau belum terwujudnya umpan balik nyata dari komite keselamatan pasien.
-                          </p>
+                          {reportedEventsData.totalValid > 0 ? (
+                            <>
+                              <p>
+                                Berdasarkan data frekuensi pelaporan insiden keselamatan pasien dalam 12 bulan terakhir (Tahun <strong>{tahunSurvei}</strong>) di <strong>{activeHospitalName}</strong> (N={reportedEventsData.totalValid.toLocaleString('id-ID')} responden valid), proporsi staf yang aktif melaporkan insiden tercatat sebesar <strong>{reportedEventsData.reportedAnyPct.toFixed(1)}%</strong>. Distribusi jawaban responden menunjukkan kelompok dominan berada pada kategori <strong>&ldquo;{reportedEventsHighestCat.name}&rdquo;</strong> dengan persentase sebesar <strong>{reportedEventsHighestCat.percentage}</strong>.
+                              </p>
+                              <p>
+                                Analisis mendalam mengindikasikan bahwa frekuensi pelaporan sangat dipengaruhi oleh tingkat keterbukaan budaya organisasi. Dominasi kategori pelaporan yang rendah sering kali mengisyaratkan fenomena <em>underreporting</em>, di mana insiden medis (KNC/KTD) tidak tercatat akibat kekhawatiran staf akan sanksi (<em>blame culture</em>), alur pelaporan yang membingungkan, atau belum terwujudnya umpan balik nyata dari komite keselamatan pasien.
+                              </p>
+                            </>
+                          ) : (
+                            <p className="italic text-slate-500">
+                              Belum terdapat data frekuensi pelaporan insiden keselamatan pasien (Bagian D3) pada periode survei yang dipilih.
+                            </p>
+                          )}
                         </div>
                         
                         {/* Category Breakout Badges as solid robust HTML Table */}
@@ -3486,7 +3579,7 @@ export default function LaporanTab({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0 shadow-2xs"></span>
-                          <span className="font-bold text-slate-700">Tidak Menjawab / Tidak Tahu</span>
+                          <span className="font-bold text-slate-500">N/A (Tidak Tahu/Tidak Berlaku dikecualikan dari penyebut AHRQ)</span>
                         </div>
                       </div>
                     </div>
@@ -3497,15 +3590,14 @@ export default function LaporanTab({
                         const index = sliceIndex;
                         const dimInfo = DIMENSI_INFO[dimId];
                         const questions = ALL_QUESTIONS_LAPORAN.filter(q => q.dim === dimId);
-                        
-                        let sumPosPercent = 0;
-                        const qStats = questions.map(q => {
-                          const stat = calculateQuestionStats(q);
-                          sumPosPercent += stat.posPercent;
-                          return { q, stat };
-                        });
-                        const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                        const status = getDimensionStatus(avgPosPercent);
+
+                        const qStats = questions.map(q => ({ q, stat: calculateQuestionStats(q) }));
+                        const validItems = qStats.filter(item => item.stat.valid > 0);
+                        const avgPosExact = validItems.length > 0
+                          ? validItems.reduce((acc, item) => acc + item.stat.exactPosPercent, 0) / validItems.length
+                          : 0;
+                        const avgPosPercent = parseFloat(avgPosExact.toFixed(1));
+                        const status = getDimensionStatus(avgPosExact);
 
                         return (
                           <div 
@@ -3532,10 +3624,15 @@ export default function LaporanTab({
                                     {/* Question Code & Text */}
                                     <div className="flex items-start gap-2">
                                       <span className="w-9 shrink-0 text-[10px] font-black text-indigo-600 leading-snug">{q.code}{(q as any).isReversed && !q.code.endsWith('R') ? 'R' : ''}</span>
-                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">{q.text}</p>
+                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">
+                                        {q.text}
+                                        {stat.missing > 0 && (
+                                          <span className="ml-1.5 inline-block text-[8px] font-semibold text-slate-400">(N/A: {stat.missingPercent}%)</span>
+                                        )}
+                                      </p>
                                     </div>
 
-                                    {/* Bar Chart */}
+                                    {/* Bar Chart (AHRQ SOPS v2.0: 100% dari jawaban valid, N/A dikecualikan) */}
                                     <div className="h-[19px] flex rounded-md overflow-hidden bg-slate-100 border border-slate-200/80 relative w-full">
                                       {stat.posPercent > 0 && (
                                         <div 
@@ -3561,14 +3658,6 @@ export default function LaporanTab({
                                           {stat.negPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.negPercent}%</span>}
                                         </div>
                                       )}
-                                      {stat.missingPercent > 0 && (
-                                        <div 
-                                          className="h-full bg-slate-400 flex items-center justify-center overflow-hidden shrink-0 relative"
-                                          style={{ width: `${stat.missingPercent}%` }}
-                                        >
-                                          {stat.missingPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.missingPercent}%</span>}
-                                        </div>
-                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -3579,12 +3668,12 @@ export default function LaporanTab({
                             <div className="bg-slate-50/60 px-3 py-2 border-t border-slate-200 flex justify-between items-center">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span className="text-[8.5px] text-slate-400 font-extrabold uppercase leading-none shrink-0">RESPON POSITIF:</span>
-                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent}%</span>
+                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent.toFixed(1)}%</span>
                                 <div className={`px-2 py-0.5 rounded-full text-[8px] font-black border ${status.bg} ${status.color} ${status.border} uppercase leading-none flex items-center justify-center shrink-0`}>
                                   {status.label}
                                 </div>
                               </div>
-                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: 72.0% - 85.0%</span>
+                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: {dimInfo.benchmarkMin}.0% - {dimInfo.benchmarkMax}.0%</span>
                             </div>
                           </div>
                         );
@@ -3631,7 +3720,7 @@ export default function LaporanTab({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0 shadow-2xs"></span>
-                          <span className="font-bold text-slate-700">Tidak Menjawab / Tidak Tahu</span>
+                          <span className="font-bold text-slate-500">N/A (Tidak Tahu/Tidak Berlaku dikecualikan dari penyebut AHRQ)</span>
                         </div>
                       </div>
                     </div>
@@ -3642,15 +3731,14 @@ export default function LaporanTab({
                         const index = sliceIndex + 2;
                         const dimInfo = DIMENSI_INFO[dimId];
                         const questions = ALL_QUESTIONS_LAPORAN.filter(q => q.dim === dimId);
-                        
-                        let sumPosPercent = 0;
-                        const qStats = questions.map(q => {
-                          const stat = calculateQuestionStats(q);
-                          sumPosPercent += stat.posPercent;
-                          return { q, stat };
-                        });
-                        const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                        const status = getDimensionStatus(avgPosPercent);
+
+                        const qStats = questions.map(q => ({ q, stat: calculateQuestionStats(q) }));
+                        const validItems = qStats.filter(item => item.stat.valid > 0);
+                        const avgPosExact = validItems.length > 0
+                          ? validItems.reduce((acc, item) => acc + item.stat.exactPosPercent, 0) / validItems.length
+                          : 0;
+                        const avgPosPercent = parseFloat(avgPosExact.toFixed(1));
+                        const status = getDimensionStatus(avgPosExact);
 
                         return (
                           <div 
@@ -3677,10 +3765,15 @@ export default function LaporanTab({
                                     {/* Question Code & Text */}
                                     <div className="flex items-start gap-2">
                                       <span className="w-9 shrink-0 text-[10px] font-black text-indigo-600 leading-snug">{q.code}{(q as any).isReversed && !q.code.endsWith('R') ? 'R' : ''}</span>
-                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">{q.text}</p>
+                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">
+                                        {q.text}
+                                        {stat.missing > 0 && (
+                                          <span className="ml-1.5 inline-block text-[8px] font-semibold text-slate-400">(N/A: {stat.missingPercent}%)</span>
+                                        )}
+                                      </p>
                                     </div>
 
-                                    {/* Bar Chart */}
+                                    {/* Bar Chart (AHRQ SOPS v2.0: 100% dari jawaban valid, N/A dikecualikan) */}
                                     <div className="h-[19px] flex rounded-md overflow-hidden bg-slate-100 border border-slate-200/80 relative w-full">
                                       {stat.posPercent > 0 && (
                                         <div 
@@ -3706,14 +3799,6 @@ export default function LaporanTab({
                                           {stat.negPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.negPercent}%</span>}
                                         </div>
                                       )}
-                                      {stat.missingPercent > 0 && (
-                                        <div 
-                                          className="h-full bg-slate-400 flex items-center justify-center overflow-hidden shrink-0 relative"
-                                          style={{ width: `${stat.missingPercent}%` }}
-                                        >
-                                          {stat.missingPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.missingPercent}%</span>}
-                                        </div>
-                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -3724,12 +3809,12 @@ export default function LaporanTab({
                             <div className="bg-slate-50/60 px-3 py-2 border-t border-slate-200 flex justify-between items-center">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span className="text-[8.5px] text-slate-400 font-extrabold uppercase leading-none shrink-0">RESPON POSITIF:</span>
-                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent}%</span>
+                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent.toFixed(1)}%</span>
                                 <div className={`px-2 py-0.5 rounded-full text-[8px] font-black border ${status.bg} ${status.color} ${status.border} uppercase leading-none flex items-center justify-center shrink-0`}>
                                   {status.label}
                                 </div>
                               </div>
-                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: 72.0% - 85.0%</span>
+                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: {dimInfo.benchmarkMin}.0% - {dimInfo.benchmarkMax}.0%</span>
                             </div>
                           </div>
                         );
@@ -3776,7 +3861,7 @@ export default function LaporanTab({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0 shadow-2xs"></span>
-                          <span className="font-bold text-slate-700">Tidak Menjawab / Tidak Tahu</span>
+                          <span className="font-bold text-slate-500">N/A (Tidak Tahu/Tidak Berlaku dikecualikan dari penyebut AHRQ)</span>
                         </div>
                       </div>
                     </div>
@@ -3787,15 +3872,14 @@ export default function LaporanTab({
                         const index = sliceIndex + 4;
                         const dimInfo = DIMENSI_INFO[dimId];
                         const questions = ALL_QUESTIONS_LAPORAN.filter(q => q.dim === dimId);
-                        
-                        let sumPosPercent = 0;
-                        const qStats = questions.map(q => {
-                          const stat = calculateQuestionStats(q);
-                          sumPosPercent += stat.posPercent;
-                          return { q, stat };
-                        });
-                        const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                        const status = getDimensionStatus(avgPosPercent);
+
+                        const qStats = questions.map(q => ({ q, stat: calculateQuestionStats(q) }));
+                        const validItems = qStats.filter(item => item.stat.valid > 0);
+                        const avgPosExact = validItems.length > 0
+                          ? validItems.reduce((acc, item) => acc + item.stat.exactPosPercent, 0) / validItems.length
+                          : 0;
+                        const avgPosPercent = parseFloat(avgPosExact.toFixed(1));
+                        const status = getDimensionStatus(avgPosExact);
 
                         return (
                           <div 
@@ -3822,10 +3906,15 @@ export default function LaporanTab({
                                     {/* Question Code & Text */}
                                     <div className="flex items-start gap-2">
                                       <span className="w-9 shrink-0 text-[10px] font-black text-indigo-600 leading-snug">{q.code}{(q as any).isReversed && !q.code.endsWith('R') ? 'R' : ''}</span>
-                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">{q.text}</p>
+                                      <p className="text-[10px] font-bold text-slate-700 leading-snug flex-1">
+                                        {q.text}
+                                        {stat.missing > 0 && (
+                                          <span className="ml-1.5 inline-block text-[8px] font-semibold text-slate-400">(N/A: {stat.missingPercent}%)</span>
+                                        )}
+                                      </p>
                                     </div>
 
-                                    {/* Bar Chart */}
+                                    {/* Bar Chart (AHRQ SOPS v2.0: 100% dari jawaban valid, N/A dikecualikan) */}
                                     <div className="h-[18px] flex rounded-md overflow-hidden bg-slate-100 border border-slate-200/80 relative w-full">
                                       {stat.posPercent > 0 && (
                                         <div 
@@ -3851,14 +3940,6 @@ export default function LaporanTab({
                                           {stat.negPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.negPercent}%</span>}
                                         </div>
                                       )}
-                                      {stat.missingPercent > 0 && (
-                                        <div 
-                                          className="h-full bg-slate-400 flex items-center justify-center overflow-hidden shrink-0 relative"
-                                          style={{ width: `${stat.missingPercent}%` }}
-                                        >
-                                          {stat.missingPercent >= 10 && <span className="text-[8.5px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.missingPercent}%</span>}
-                                        </div>
-                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -3869,12 +3950,12 @@ export default function LaporanTab({
                             <div className="bg-slate-50/60 px-3 py-2 border-t border-slate-200 flex justify-between items-center">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span className="text-[8.5px] text-slate-400 font-extrabold uppercase leading-none shrink-0">RESPON POSITIF:</span>
-                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent}%</span>
+                                <span className="text-[13px] font-black text-slate-800 leading-none">{avgPosPercent.toFixed(1)}%</span>
                                 <div className={`px-2 py-0.5 rounded-full text-[8px] font-black border ${status.bg} ${status.color} ${status.border} uppercase leading-none flex items-center justify-center shrink-0`}>
                                   {status.label}
                                 </div>
                               </div>
-                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: 72.0% - 85.0%</span>
+                              <span className="text-[9px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: {dimInfo.benchmarkMin}.0% - {dimInfo.benchmarkMax}.0%</span>
                             </div>
                           </div>
                         );
@@ -3921,7 +4002,7 @@ export default function LaporanTab({
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0 shadow-2xs"></span>
-                          <span className="font-bold text-slate-700">Tidak Menjawab / Tidak Tahu</span>
+                          <span className="font-bold text-slate-500">N/A (Tidak Tahu/Tidak Berlaku dikecualikan dari penyebut AHRQ)</span>
                         </div>
                       </div>
                     </div>
@@ -3932,15 +4013,14 @@ export default function LaporanTab({
                         const index = sliceIndex + 7;
                         const dimInfo = DIMENSI_INFO[dimId];
                         const questions = ALL_QUESTIONS_LAPORAN.filter(q => q.dim === dimId);
-                        
-                        let sumPosPercent = 0;
-                        const qStats = questions.map(q => {
-                          const stat = calculateQuestionStats(q);
-                          sumPosPercent += stat.posPercent;
-                          return { q, stat };
-                        });
-                        const avgPosPercent = questions.length > 0 ? Math.round(sumPosPercent / questions.length) : 0;
-                        const status = getDimensionStatus(avgPosPercent);
+
+                        const qStats = questions.map(q => ({ q, stat: calculateQuestionStats(q) }));
+                        const validItems = qStats.filter(item => item.stat.valid > 0);
+                        const avgPosExact = validItems.length > 0
+                          ? validItems.reduce((acc, item) => acc + item.stat.exactPosPercent, 0) / validItems.length
+                          : 0;
+                        const avgPosPercent = parseFloat(avgPosExact.toFixed(1));
+                        const status = getDimensionStatus(avgPosExact);
 
                         return (
                           <div 
@@ -3967,10 +4047,15 @@ export default function LaporanTab({
                                     {/* Question Code & Text */}
                                     <div className="flex items-start gap-1.5">
                                       <span className="w-8 shrink-0 text-[9.5px] font-black text-indigo-600 leading-snug">{q.code}{(q as any).isReversed && !q.code.endsWith('R') ? 'R' : ''}</span>
-                                      <p className="text-[9.5px] font-bold text-slate-700 leading-snug flex-1">{q.text}</p>
+                                      <p className="text-[9.5px] font-bold text-slate-700 leading-snug flex-1">
+                                        {q.text}
+                                        {stat.missing > 0 && (
+                                          <span className="ml-1.5 inline-block text-[7.5px] font-semibold text-slate-400">(N/A: {stat.missingPercent}%)</span>
+                                        )}
+                                      </p>
                                     </div>
 
-                                    {/* Bar Chart */}
+                                    {/* Bar Chart (AHRQ SOPS v2.0: 100% dari jawaban valid, N/A dikecualikan) */}
                                     <div className="h-[16px] flex rounded-md overflow-hidden bg-slate-100 border border-slate-200/80 relative w-full">
                                       {stat.posPercent > 0 && (
                                         <div 
@@ -3996,14 +4081,6 @@ export default function LaporanTab({
                                           {stat.negPercent >= 10 && <span className="text-[8px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.negPercent}%</span>}
                                         </div>
                                       )}
-                                      {stat.missingPercent > 0 && (
-                                        <div 
-                                          className="h-full bg-slate-400 flex items-center justify-center overflow-hidden shrink-0 relative"
-                                          style={{ width: `${stat.missingPercent}%` }}
-                                        >
-                                          {stat.missingPercent >= 10 && <span className="text-[8px] font-extrabold text-white leading-none select-none px-0.5 whitespace-nowrap flex items-center justify-center h-full w-full">{stat.missingPercent}%</span>}
-                                        </div>
-                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -4014,12 +4091,12 @@ export default function LaporanTab({
                             <div className="bg-slate-50/60 px-2.5 py-1.5 border-t border-slate-200 flex justify-between items-center">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[8px] text-slate-400 font-extrabold uppercase leading-none shrink-0">RESPON POSITIF:</span>
-                                <span className="text-[12px] font-black text-slate-800 leading-none">{avgPosPercent}%</span>
+                                <span className="text-[12px] font-black text-slate-800 leading-none">{avgPosPercent.toFixed(1)}%</span>
                                 <div className={`px-2 py-0.5 rounded-full text-[7.5px] font-black border ${status.bg} ${status.color} ${status.border} uppercase leading-none flex items-center justify-center shrink-0`}>
                                   {status.label}
                                 </div>
                               </div>
-                              <span className="text-[8.5px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: 72.0% - 85.0%</span>
+                              <span className="text-[8.5px] font-bold text-slate-500 text-right leading-none shrink-0">Benchmark: {dimInfo.benchmarkMin}.0% - {dimInfo.benchmarkMax}.0%</span>
                             </div>
                           </div>
                         );
@@ -4034,8 +4111,8 @@ export default function LaporanTab({
                           Interpretasi & Analisa Data Hasil Per Item
                         </h5>
                         <p className="text-[9px] text-slate-700 leading-snug text-justify">
-                          Analisis mikro pada tingkat butir pernyataan (item) di <strong>{activeHospitalName}</strong> mengidentifikasi kekuatan utama terletak pada item <strong>{itemLevelStrengths[0].id}</strong> (&ldquo;{itemLevelStrengths[0].text}&rdquo;) dengan pencapaian respon positif sebesar <strong>{itemLevelStrengths[0].score.toFixed(1)}%</strong>, disusul oleh item <strong>{itemLevelStrengths[1].id}</strong> sebesar <strong>{itemLevelStrengths[1].score.toFixed(1)}%</strong>. 
-                          Sebaliknya, kerentanan tertinggi diidentifikasi pada item <strong>{itemLevelWeaknesses[0].id}</strong> (&ldquo;{itemLevelWeaknesses[0].text}&rdquo;) yang hanya mengumpulkan respon positif sebesar <strong>{itemLevelWeaknesses[0].score.toFixed(1)}%</strong>, disusul item <strong>{itemLevelWeaknesses[1].id}</strong> sebesar <strong>{itemLevelWeaknesses[1].score.toFixed(1)}%</strong>.
+                          Analisis mikro pada tingkat butir pernyataan (item) di <strong>{activeHospitalName}</strong> mengidentifikasi kekuatan utama terletak pada item <strong>{itemLevelStrengths[0].id}</strong> (&ldquo;{itemLevelStrengths[0].text}&rdquo;) dengan pencapaian respon positif sebesar <strong>{itemLevelStrengths[0].score.toFixed(1)}%</strong>{itemLevelStrengths[1] ? <>, disusul oleh item <strong>{itemLevelStrengths[1].id}</strong> sebesar <strong>{itemLevelStrengths[1].score.toFixed(1)}%</strong></> : null}.{' '}
+                          Sebaliknya, kerentanan tertinggi diidentifikasi pada item <strong>{itemLevelWeaknesses[0].id}</strong> (&ldquo;{itemLevelWeaknesses[0].text}&rdquo;) yang mengumpulkan respon positif sebesar <strong>{itemLevelWeaknesses[0].score.toFixed(1)}%</strong>{itemLevelWeaknesses[1] ? <>, disusul item <strong>{itemLevelWeaknesses[1].id}</strong> sebesar <strong>{itemLevelWeaknesses[1].score.toFixed(1)}%</strong></> : null}.
                         </p>
                       </div>
                     )}
@@ -4272,33 +4349,33 @@ export default function LaporanTab({
                         <colgroup>
                           <col style={{ width: '5%' }} />
                           <col style={{ width: '35%' }} />
-                          {demografiStats.g1Data.slice(0, 4).map(g1 => (
-                            <col key={`col-g1-${g1.name}`} style={{ width: `${30 / Math.max(1, demografiStats.g1Data.slice(0, 4).length)}%` }} />
+                          {demografiStats.g1Data.map(g1 => (
+                            <col key={`col-g1-${g1.name}`} style={{ width: `${30 / Math.max(1, demografiStats.g1Data.length)}%` }} />
                           ))}
-                          {demografiStats.g3Data.slice(0, 4).map(g3 => (
-                            <col key={`col-g3-${g3.name}`} style={{ width: `${30 / Math.max(1, demografiStats.g3Data.slice(0, 4).length)}%` }} />
+                          {demografiStats.g3Data.map(g3 => (
+                            <col key={`col-g3-${g3.name}`} style={{ width: `${30 / Math.max(1, demografiStats.g3Data.length)}%` }} />
                           ))}
                         </colgroup>
                         <thead>
                           <tr className="text-white font-extrabold text-[7.5px] uppercase">
                             <th rowSpan={2} className="p-1 bg-slate-800 text-center align-middle break-words whitespace-normal" style={{ width: '5%', textAlign: 'center', verticalAlign: 'middle', backgroundColor: '#1e293b', borderRight: '1px solid #475569', borderBottom: '1px solid #0f172a' }}>No</th>
                             <th rowSpan={2} className="p-1 bg-slate-800 text-center align-middle break-words whitespace-normal" style={{ width: '35%', textAlign: 'center', verticalAlign: 'middle', backgroundColor: '#1e293b', borderRight: '1px solid #475569', borderBottom: '1px solid #0f172a' }}>Dimensi Budaya Keselamatan</th>
-                            <th colSpan={demografiStats.g1Data.slice(0, 4).length || 4} className="p-1 text-center bg-slate-700 break-words whitespace-normal" style={{ width: '30%', textAlign: 'center', backgroundColor: '#334155', borderRight: '1px solid #475569', borderBottom: '1px solid #475569' }}>
+                            <th colSpan={demografiStats.g1Data.length || 4} className="p-1 text-center bg-slate-700 break-words whitespace-normal" style={{ width: '30%', textAlign: 'center', backgroundColor: '#334155', borderRight: '1px solid #475569', borderBottom: '1px solid #475569' }}>
                               Masa Kerja (Staff Tenure)
                             </th>
-                            <th colSpan={demografiStats.g3Data.slice(0, 4).length || 4} className="p-1 text-center bg-slate-700 break-words whitespace-normal" style={{ width: '30%', textAlign: 'center', backgroundColor: '#334155', borderBottom: '1px solid #475569' }}>
+                            <th colSpan={demografiStats.g3Data.length || 3} className="p-1 text-center bg-slate-700 break-words whitespace-normal" style={{ width: '30%', textAlign: 'center', backgroundColor: '#334155', borderBottom: '1px solid #475569' }}>
                               Jam Kerja per Minggu
                             </th>
                           </tr>
                           <tr className="text-white font-bold text-[7px] uppercase">
-                            {demografiStats.g1Data.slice(0, 4).map(g1 => (
-                              <th key={g1.name} className="py-1 px-0.5 text-center font-medium leading-tight bg-slate-700" style={{ width: `${30 / Math.max(1, demografiStats.g1Data.slice(0, 4).length)}%`, textAlign: 'center', backgroundColor: '#334155', borderRight: '1px solid #475569', borderBottom: '1px solid #0f172a' }}>
+                            {demografiStats.g1Data.map(g1 => (
+                              <th key={g1.name} className="py-1 px-0.5 text-center font-medium leading-tight bg-slate-700" style={{ width: `${30 / Math.max(1, demografiStats.g1Data.length)}%`, textAlign: 'center', backgroundColor: '#334155', borderRight: '1px solid #475569', borderBottom: '1px solid #0f172a' }}>
                                 {g1.name.replace('hingga', '-').replace('atau lebih', '+')}
                               </th>
                             ))}
-                            {demografiStats.g3Data.slice(0, 4).map((g3, g3Idx, g3Arr) => (
+                            {demografiStats.g3Data.map((g3, g3Idx, g3Arr) => (
                               <th key={g3.name} className="py-1 px-0.5 text-center font-medium leading-tight bg-slate-700" style={{ width: `${30 / Math.max(1, g3Arr.length)}%`, textAlign: 'center', backgroundColor: '#334155', borderRight: g3Idx < g3Arr.length - 1 ? '1px solid #475569' : 'none', borderBottom: '1px solid #0f172a' }}>
-                                {g3.name.replace('hingga', '-').replace('atau lebih', '+')}
+                                {g3.name.replace('hingga', '-').replace('per minggu', '').replace('atau lebih', '+').trim()}
                               </th>
                             ))}
                           </tr>
@@ -4309,8 +4386,8 @@ export default function LaporanTab({
                             const tObj = tenureDimensionScores.find(s => s.id === dimId);
                             const wObj = workHoursDimensionScores.find(s => s.id === dimId);
                             const isLastRow = idx === arr.length - 1;
-                            const g1List = demografiStats.g1Data.slice(0, 4);
-                            const g3List = demografiStats.g3Data.slice(0, 4);
+                            const g1List = demografiStats.g1Data;
+                            const g3List = demografiStats.g3Data;
                             return (
                               <tr key={dimId}>
                                 <td className="p-1 bg-white text-center font-bold text-amber-700" style={{ width: '5%', backgroundColor: '#ffffff', borderRight: '1px solid #cbd5e1', borderBottom: isLastRow ? 'none' : '1px solid #cbd5e1' }}>{idx + 1}</td>
@@ -4349,7 +4426,7 @@ export default function LaporanTab({
                       Hasil analisa silang menunjukkan variasi budaya keselamatan yang dipengaruhi secara langsung oleh faktor demografis:
                       (1) <strong>Berdasarkan Profesi</strong>, terdapat kesenjangan pandangan di mana posisi staf dengan interaksi klinis terpadat cenderung menunjukkan respon positif yang dinamis dibanding staf administrasi. 
                       (2) <strong>Berdasarkan Unit Kerja</strong>, unit dengan beban kerja dan stressor tinggi seperti IGD dan ICU memerlukan perhatian khusus karena berpotensi mengalami kelelahan staf (burnout) yang dapat berdampak langsung pada penurunan kualitas iklim keselamatan.
-                      (3) <strong>Berdasarkan Masa Jabatan & Jam Kerja</strong>, staf dengan masa jabatan baru (&lt;1 tahun) cenderung melihat iklim keselamatan lebih ideal, sementara staf senior (&gt;10 tahun) memiliki pandangan yang lebih realistis dan waspada terhadap celah keselamatan sistemik. Jam kerja yang berlebih (&gt;60 jam/minggu) secara konsisten berkorelasi dengan penurunan persentase respon positif pada dimensi Ketenagaan dan Beban Kerja.
+                      (3) <strong>Berdasarkan Masa Jabatan & Jam Kerja</strong>, perbedaan masa kerja (&lt;1 tahun hingga &ge;11 tahun) maupun durasi jam kerja (&gt;40 jam/minggu) dapat memengaruhi persepsi staf terhadap beban kerja, komunikasi, dan identifikasi risiko keselamatan pasien sehingga perlu dievaluasi secara proporsional berdasarkan tabel capaian di atas.
                     </p>
                   </div>
 
@@ -4606,7 +4683,7 @@ export default function LaporanTab({
                                     <td className="p-1.5 bg-white text-center font-bold text-slate-500" style={{ width: '15%', backgroundColor: '#ffffff', borderRight: '1px solid #cbd5e1', borderBottom: isLastRow ? 'none' : '1px solid #cbd5e1' }}>{b.benchPct.toFixed(1)}%</td>
                                     <td className="p-1.5 bg-white text-center" style={{ width: '20%', backgroundColor: '#ffffff', borderBottom: isLastRow ? 'none' : '1px solid #cbd5e1' }}>
                                       <span className={`px-2 py-0.5 rounded-full text-[8px] font-black inline-flex items-center gap-1 ${b.diff >= 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>
-                                        {b.diff >= 0 ? '▲ +' : '▼ '} {b.diff >= 0 ? `+${b.diff.toFixed(1)}%` : `${b.diff.toFixed(1)}%`}
+                                        {b.diff >= 0 ? '▲' : '▼'} {b.diff >= 0 ? `+${b.diff.toFixed(1)}%` : `${b.diff.toFixed(1)}%`}
                                       </span>
                                     </td>
                                   </tr>
@@ -4904,7 +4981,7 @@ export default function LaporanTab({
 
                       <div className="space-y-2.5 pl-1 pt-1 text-[11px]">
                         <div className="leading-relaxed">
-                          <strong className="text-slate-900 font-bold">1. Gambaran Umum Budaya Keselamatan Pasien:</strong> Rata-rata pencapaian respon positif dari 10 dimensi budaya keselamatan pasien di <strong className="text-slate-900">{activeHospitalName}</strong> berada pada angka <strong className="text-teal-700">{overallAverage.toFixed(1)}%</strong>. Secara umum, persepsi staf terhadap tingkat keselamatan pasien (Overall Patient Safety Rating) tergolong positif, di mana <strong className="text-teal-700">{safetyRatingData.positivePct.toFixed(1)}%</strong> staf menilai kondisi keselamatan pasien di rumah sakit berada dalam kategori &quot;Baik&quot; hingga &quot;Sangat Baik&quot;.
+                          <strong className="text-slate-900 font-bold">1. Gambaran Umum Budaya Keselamatan Pasien:</strong> Rata-rata pencapaian respon positif dari 10 dimensi budaya keselamatan pasien di <strong className="text-slate-900">{activeHospitalName}</strong> berada pada angka <strong className="text-teal-700">{overallAverage.toFixed(1)}%</strong>. Secara umum, persepsi staf terhadap tingkat keselamatan pasien (Overall Patient Safety Rating) mencatat <strong className="text-teal-700">{safetyRatingData.positivePct.toFixed(1)}%</strong> staf menilai kondisi keselamatan pasien di rumah sakit berada dalam kategori &quot;Sangat Baik&quot; hingga &quot;Luar Biasa&quot;.
                         </div>
 
                         <div className="space-y-1">

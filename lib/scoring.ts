@@ -26,8 +26,35 @@ export const DIMENSI_ITEMS: { [key: string]: { section: string; id: number; isRe
   d1: [{ section: 'A', id: 1 }, { section: 'A', id: 8 }, { section: 'A', id: 9, isReversed: true }]
 };
 
+export const SAFETY_GRADE_LABELS: Record<number, string> = {
+  5: 'Luar Biasa',
+  4: 'Sangat Baik',
+  3: 'Baik',
+  2: 'Biasa',
+  1: 'Buruk',
+};
+
+export function parseValidLikertAnswer(ansVal: any): number | null {
+  if (ansVal === undefined || ansVal === null || ansVal === '') return null;
+  const val = Number(ansVal);
+  if (!Number.isFinite(val) || val === 9 || val < 1 || val > 5) return null;
+  return val;
+}
+
+export function classifyLikertAnswer(val: number, isReversed?: boolean): 'positive' | 'neutral' | 'negative' {
+  if (isReversed) {
+    if (val === 1 || val === 2) return 'positive';
+    if (val === 3) return 'neutral';
+    return 'negative';
+  }
+  if (val === 4 || val === 5) return 'positive';
+  if (val === 3) return 'neutral';
+  return 'negative';
+}
+
 export function scoreToPercent(score: number): number {
-  if (score >= 4.5) return 90 + (score - 4.5) * 10;
+  if (!Number.isFinite(score) || score <= 0) return 0;
+  if (score >= 4.5) return Math.min(100, 90 + (score - 4.5) * 10);
   if (score >= 3.5) return 75 + (score - 3.5) * 15;
   if (score >= 2.5) return 50 + (score - 2.5) * 25;
   if (score >= 1.5) return 20 + (score - 1.5) * 30;
@@ -36,6 +63,9 @@ export function scoreToPercent(score: number): number {
 
 export function computeDimensionScores(targetSurveys: SurveyData[], masterBenchmark?: Record<string, { min: number, max: number }>) {
   return Object.keys(DIMENSI_INFO).map(dimId => {
+    const items = DIMENSI_ITEMS[dimId];
+    const itemStats = items.map(() => ({ pos: 0, neu: 0, neg: 0, valid: 0 }));
+
     let totalPositive = 0;
     let totalNeutral = 0;
     let totalNegative = 0;
@@ -45,10 +75,11 @@ export function computeDimensionScores(targetSurveys: SurveyData[], masterBenchm
     targetSurveys.forEach(survey => {
       // Exclude non-survey responses or config rows
       if (!survey || !survey.id || !isSurveyResponse(survey)) return;
-      totalResponden += survey.jumlahResponden || 1;
+      const weight = Math.max(1, Number(survey.jumlahResponden) || 1);
+      totalResponden += weight;
       const raw = (survey.dimensiScores as any)?._rawAnswers;
       if (raw) {
-        DIMENSI_ITEMS[dimId].forEach(item => {
+        items.forEach((item, idx) => {
           let ansVal: any = undefined;
           if (item.section === 'A') ansVal = raw.ansA?.[item.id];
           else if (item.section === 'B') ansVal = raw.ansB?.[item.id];
@@ -56,37 +87,60 @@ export function computeDimensionScores(targetSurveys: SurveyData[], masterBenchm
           else if (item.section === 'D') ansVal = raw.ansD?.[item.id];
           else if (item.section === 'F') ansVal = raw.ansF?.[item.id];
 
-          if (ansVal === undefined || ansVal === 9 || ansVal === null) return;
-          const val = Number(ansVal);
-          totalValid++;
-          if (item.isReversed) {
-            if (val === 1 || val === 2) totalPositive++;
-            else if (val === 3) totalNeutral++;
-            else if (val === 4 || val === 5) totalNegative++;
+          const val = parseValidLikertAnswer(ansVal);
+          if (val === null) return;
+
+          const cls = classifyLikertAnswer(val, item.isReversed);
+          itemStats[idx].valid += weight;
+          totalValid += weight;
+          if (cls === 'positive') {
+            itemStats[idx].pos += weight;
+            totalPositive += weight;
+          } else if (cls === 'neutral') {
+            itemStats[idx].neu += weight;
+            totalNeutral += weight;
           } else {
-            if (val === 4 || val === 5) totalPositive++;
-            else if (val === 3) totalNeutral++;
-            else if (val === 1 || val === 2) totalNegative++;
+            itemStats[idx].neg += weight;
+            totalNegative += weight;
           }
         });
       } else if (typeof (survey.dimensiScores as any)?.[dimId] === 'number') {
-        // Fallback or legacy mapping
+        // Legacy mapping (no _rawAnswers): distribute consistently across items in this dimension
         const score = (survey.dimensiScores as any)[dimId];
+        if (!Number.isFinite(score) || score <= 0) return;
         const posRate = scoreToPercent(score) / 100;
-        const neutRate = Math.max(0.05, 0.25 - Math.abs(score - 3.0) * 0.08);
-        const expectedAnswers = DIMENSI_ITEMS[dimId].length * (survey.jumlahResponden || 1);
-        
+        const neutRate = Math.max(0.05, Math.min(1 - posRate, 0.25 - Math.abs(score - 3.0) * 0.08));
+        const negRate = Math.max(0, 1 - posRate - neutRate);
+
+        itemStats.forEach(st => {
+          st.valid += weight;
+          st.pos += weight * posRate;
+          st.neu += weight * neutRate;
+          st.neg += weight * negRate;
+        });
+
+        const expectedAnswers = items.length * weight;
+        const posCount = Math.round(expectedAnswers * posRate);
+        const neuCount = Math.round(expectedAnswers * neutRate);
         totalValid += expectedAnswers;
-        totalPositive += Math.round(expectedAnswers * posRate);
-        totalNeutral += Math.round(expectedAnswers * neutRate);
-        totalNegative += expectedAnswers - Math.round(expectedAnswers * posRate) - Math.round(expectedAnswers * neutRate);
+        totalPositive += posCount;
+        totalNeutral += neuCount;
+        totalNegative += Math.max(0, expectedAnswers - posCount - neuCount);
       }
     });
 
-    const percentage = totalValid > 0 ? (totalPositive / totalValid) * 100 : 0;
-    const neutralPercentage = totalValid > 0 ? (totalNeutral / totalValid) * 100 : 0;
-    const negativePercentage = totalValid > 0 ? (totalNegative / totalValid) * 100 : 0;
-    const komposit = (percentage * 0.6) + (neutralPercentage * 0.3) + (negativePercentage * 0.1);
+    // Official AHRQ SOPS v2.0 Composite Measure: unweighted average of item-level percentages
+    const validItemStats = itemStats.filter(st => st.valid > 0);
+    const percentage = validItemStats.length > 0
+      ? validItemStats.reduce((sum, st) => sum + (st.pos / st.valid) * 100, 0) / validItemStats.length
+      : 0;
+    const neutralPercentage = validItemStats.length > 0
+      ? validItemStats.reduce((sum, st) => sum + (st.neu / st.valid) * 100, 0) / validItemStats.length
+      : 0;
+    const negativePercentage = validItemStats.length > 0
+      ? validItemStats.reduce((sum, st) => sum + (st.neg / st.valid) * 100, 0) / validItemStats.length
+      : 0;
+    const komposit = percentage;
 
     // Status Interpretation & Recommendation
     let status: 'SANGAT_BAIK' | 'PERLU_PENINGKATAN' | 'PERLU_PRIORITAS' = 'PERLU_PENINGKATAN';

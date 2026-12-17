@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ShieldCheck, 
@@ -793,37 +794,46 @@ export default function PersetujuanBenchmarkTab({
         </div>
       )}
 
-      {/* Detail & Action Modal */}
+      {/* Detail & Action Modals rendered in document.body portal so parent overflow/transform never clips them */}
+      {typeof document !== 'undefined' && createPortal(
       <AnimatePresence>
         {selectedRequestForDetail && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !isProcessing) {
+                setSelectedRequestForDetail(null);
+              }
+            }}
+            className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200 font-sans"
+              className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[calc(100dvh-1.5rem)] sm:max-h-[90vh] flex flex-col overflow-hidden border border-slate-200 font-sans my-auto"
             >
-              {/* Modal Header */}
-              <div className="p-5 bg-[#14B8A6] text-white flex items-center justify-between">
+              {/* Modal Header (sticky top) */}
+              <div className="px-5 py-4 bg-[#14B8A6] text-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-3">
-                  <div className="p-2 bg-blue-500/20 text-emerald-400 rounded-xl border border-blue-400/30">
+                  <div className="p-2 bg-blue-500/20 text-emerald-400 rounded-xl border border-blue-400/30 shrink-0">
                     <ShieldCheck className="w-6 h-6" />
                   </div>
                   <div>
                     <h3 className="font-extrabold text-base">Detail Permintaan Benchmark</h3>
-                    <p className="text-xs text-blue-200">Informasi lengkap permohonan akses data survei</p>
+                    <p className="text-xs text-blue-50">Informasi lengkap permohonan akses data survei</p>
                   </div>
                 </div>
                 <button
                   onClick={() => setSelectedRequestForDetail(null)}
-                  className="text-slate-300 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+                  className="text-white/80 hover:text-white p-1.5 rounded-lg hover:bg-white/15 transition-colors cursor-pointer shrink-0"
+                  title="Tutup"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              {/* Modal Body */}
-              <div className="p-6 space-y-5">
+              {/* Modal Body (independently scrollable when viewport is short / non-fullscreen) */}
+              <div className="p-5 sm:p-6 space-y-4 sm:space-y-5 flex-1 min-h-0 overflow-y-auto overscroll-contain">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs">
                   <div>
                     <span className="text-slate-500 block mb-0.5 font-medium">Nama Rumah Sakit Pemohon:</span>
@@ -904,8 +914,8 @@ export default function PersetujuanBenchmarkTab({
                 )}
               </div>
 
-              {/* Modal Footer */}
-              <div className="p-5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3">
+              {/* Modal Footer (sticky bottom so action buttons are always clickable) */}
+              <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
                 <button
                   onClick={() => setSelectedRequestForDetail(null)}
                   className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
@@ -941,13 +951,13 @@ export default function PersetujuanBenchmarkTab({
 
         {/* Glassmorphism 2.0 Revoke Access Modal */}
         {revokeTarget && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md overflow-y-auto">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 15 }}
               transition={{ duration: 0.25, ease: "easeOut" }}
-              className="relative max-w-md w-full p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150 overflow-hidden"
+              className="relative max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto my-auto p-6 sm:p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150"
             >
               {/* Decorative radial gradients for Glassmorphism 2.0 feel */}
               <div className="absolute -top-24 -left-24 w-48 h-48 bg-rose-400/20 rounded-full blur-3xl pointer-events-none" />
@@ -963,7 +973,7 @@ export default function PersetujuanBenchmarkTab({
                 
                 {/* Main required text */}
                 <h4 className="font-black text-slate-800 text-base leading-snug tracking-tight mb-4 px-2">
-                  APAKAH ANDA AKAN MEMUTUS AKSES UNTUK BECHMARKING DATA
+                  APAKAH ANDA AKAN MEMUTUS AKSES UNTUK BENCHMARKING DATA
                 </h4>
 
                 {/* Additional context */}
@@ -995,13 +1005,13 @@ export default function PersetujuanBenchmarkTab({
 
         {/* Reactivate Access Modal */}
         {reactivateTarget && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md overflow-y-auto">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 15 }}
               transition={{ duration: 0.25, ease: "easeOut" }}
-              className="relative max-w-md w-full p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150 overflow-hidden"
+              className="relative max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto my-auto p-6 sm:p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150"
             >
               <div className="relative z-10 flex flex-col items-center">
                 <div className="w-16 h-16 bg-emerald-500/15 text-emerald-600 rounded-full flex items-center justify-center mb-5 border border-emerald-500/20 shadow-inner">
@@ -1036,13 +1046,13 @@ export default function PersetujuanBenchmarkTab({
 
         {/* Glassmorphism 2.0 Delete History Modal */}
         {deleteTargetId && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-md overflow-y-auto">
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 15 }}
               transition={{ duration: 0.25, ease: "easeOut" }}
-              className="relative max-w-md w-full p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150 overflow-hidden"
+              className="relative max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto my-auto p-6 sm:p-8 text-center rounded-2xl border border-white/40 backdrop-blur-2xl bg-white/45 shadow-[0_20px_50px_rgba(0,0,0,0.15)] backdrop-saturate-150"
             >
               <div className="relative z-10 flex flex-col items-center">
                 <div className="w-16 h-16 bg-red-500/15 text-red-600 rounded-full flex items-center justify-center mb-5 border border-red-500/20 shadow-inner">
@@ -1074,7 +1084,9 @@ export default function PersetujuanBenchmarkTab({
             </motion.div>
           </div>
         )}
-      </AnimatePresence>
+      </AnimatePresence>,
+      document.body
+      )}
     </div>
   );
 }

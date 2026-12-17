@@ -363,9 +363,10 @@ export default function LaporanTab({
     const fetchTargetData = async () => {
       try {
         setIsLoadingTarget(true);
-        // Using the same secure fetch logic as AnalisaDataTab
-        const { getSurveys } = await import('../lib/db');
-        const data = await getSurveys(targetId);
+        // Using the same secure fetch logic as AnalisaDataTab, forcing fresh cache & passing targetAcc hint
+        const { getSurveys, invalidateSurveysCache } = await import('../lib/db');
+        invalidateSurveysCache(targetId);
+        const data = await getSurveys(targetId, targetAcc);
         if (isMounted) {
           setTargetHospitalSurveys(data.filter(s => s && isSurveyResponse(s)));
         }
@@ -1753,20 +1754,24 @@ export default function LaporanTab({
     )[0];
   }, [requests, selectedBenchmarkHospital, hospitalId, identifier, namaRs]);
 
-  const benchmarkData = useMemo(() => {
-    if (!selectedBenchmarkHospital || targetHospitalSurveys.length === 0) return null;
+  const { benchmarkData, benchmarkTargetFallbackAllYears } = useMemo(() => {
+    if (!selectedBenchmarkHospital || targetHospitalSurveys.length === 0) {
+      return { benchmarkData: null, benchmarkTargetFallbackAllYears: false };
+    }
 
-    // Filter target surveys by selected year if applicable
-    const filteredTarget = targetHospitalSurveys.filter(s => {
+    // Filter target surveys by selected year if applicable; fallback to all target years with an explicit note when target has no data in selectedYear
+    const exactYearTarget = targetHospitalSurveys.filter(s => {
       if (selectedYear === 'Semua Tahun') return true;
       return extractYear(s.tanggalInput) === selectedYear;
     });
+    const usedFallback = selectedYear !== 'Semua Tahun' && exactYearTarget.length === 0;
+    const filteredTarget = usedFallback ? targetHospitalSurveys : exactYearTarget;
 
     const targetScores = computeDimensionScores(filteredTarget);
 
-    return dimensionScores.map(d => {
+    const mapped = dimensionScores.map(d => {
       const bench = targetScores.find(ts => ts.kode === d.kode);
-      const benchPct = bench ? bench.percentage : d.benchmarkMin;
+      const benchPct = bench ? bench.percentage : 0;
       return {
         kode: d.kode,
         nama: d.nama,
@@ -1775,6 +1780,8 @@ export default function LaporanTab({
         diff: d.percentage - benchPct
       };
     });
+
+    return { benchmarkData: mapped, benchmarkTargetFallbackAllYears: usedFallback };
   }, [selectedBenchmarkHospital, targetHospitalSurveys, dimensionScores, selectedYear]);
 
   // Year Comparison Data
@@ -4736,14 +4743,27 @@ export default function LaporanTab({
                   </div>
 
                   {selectedBenchmarkHospital ? (
-                    (role === 'admin' || currentRequestForSelectedHospital?.status === 'approved') && benchmarkData ? (
+                    (role === 'admin' || currentRequestForSelectedHospital?.status === 'approved') ? (
+                      isLoadingTarget ? (
+                        <div className="bg-blue-50/80 border border-blue-200 p-4 rounded-xl flex items-center gap-2.5 text-xs font-bold text-blue-800">
+                          <RefreshCw className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                          <span>Menyinkronkan data benchmark realtime dari {selectedBenchmarkHospital.namaRs}...</span>
+                        </div>
+                      ) : benchmarkData ? (
                       <div className="space-y-3">
                         {/* Grafik Benchmark BarChart */}
                         <div className="bg-indigo-50/40 border border-indigo-100 p-2.5 rounded-xl">
                           <div className="flex items-center justify-between text-[10px] font-bold text-indigo-900 mb-1 px-1">
                             <span>Grafik Komparasi Benchmark RS vs RS Pembanding (%)</span>
-                            <span className="text-indigo-700">{selectedBenchmarkHospital.namaRs}</span>
+                            <span className="text-indigo-700">
+                              {selectedBenchmarkHospital.namaRs} ({targetHospitalSurveys.length} Responden)
+                            </span>
                           </div>
+                          {benchmarkTargetFallbackAllYears && (
+                            <p className="text-[8.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mb-1.5 font-semibold">
+                              Catatan: {selectedBenchmarkHospital.namaRs} belum memiliki responden di tahun {selectedYear}; perbandingan menggunakan seluruh data yang tersedia ({targetHospitalSurveys.length} responden).
+                            </p>
+                          )}
                           <div className="w-full h-36" style={{ fontFamily: "'Poppins', var(--font-sans), sans-serif" }}>
                             <ResponsiveContainer width="100%" height="100%">
                               <BarChart data={benchmarkData} margin={{ top: 5, right: 10, left: -25, bottom: 0 }}>
@@ -4822,6 +4842,17 @@ export default function LaporanTab({
                           </div>
                         </div>
                       </div>
+                      ) : (
+                        <div className="bg-amber-50/80 border border-amber-200 p-4 rounded-xl space-y-2">
+                          <div className="flex items-center gap-2 text-amber-900 font-extrabold text-xs">
+                            <AlertTriangle className="w-4 h-4 text-amber-600" />
+                            <span>Data Survei RS Pembanding Belum Tersedia</span>
+                          </div>
+                          <p className="text-xs text-amber-800 font-bold leading-relaxed">
+                            Izin benchmark dari <strong>{selectedBenchmarkHospital.namaRs}</strong> telah disetujui, namun rumah sakit tersebut belum memiliki data responden survei di database.
+                          </p>
+                        </div>
+                      )
                     ) : (
                       <div className="bg-amber-50/80 border border-amber-200 p-4 rounded-xl space-y-2">
                         <div className="flex items-center gap-2 text-amber-900 font-extrabold text-xs">
@@ -4829,7 +4860,13 @@ export default function LaporanTab({
                           <span>Status Benchmark Rumah Sakit</span>
                         </div>
                         <p className="text-xs text-amber-800 font-bold leading-relaxed">
-                          &ldquo;Belum terdapat Rumah Sakit pembanding yang telah disetujui.&rdquo;
+                          {currentRequestForSelectedHospital?.status === 'pending'
+                            ? `Permintaan benchmark ke ${selectedBenchmarkHospital.namaRs} sedang menunggu persetujuan.`
+                            : currentRequestForSelectedHospital?.status === 'rejected'
+                              ? `Permintaan benchmark ke ${selectedBenchmarkHospital.namaRs} sebelumnya ditolak.`
+                              : currentRequestForSelectedHospital?.status === 'revoked'
+                                ? `Akses benchmark ke ${selectedBenchmarkHospital.namaRs} telah dicabut oleh rumah sakit tujuan.`
+                                : `"Belum terdapat Rumah Sakit pembanding yang telah disetujui."`}
                         </p>
                         <p className="text-[10.5px] text-amber-700 leading-relaxed">
                           Silakan tentukan dan mintakan izin akses benchmark pada menu <strong>Analisa Data → Benchmark dengan Rumah Sakit Lain</strong>. Setelah disetujui oleh Rumah Sakit pembanding, data benchmark otomatis akan terintegrasi pada halaman laporan ini secara realtime.

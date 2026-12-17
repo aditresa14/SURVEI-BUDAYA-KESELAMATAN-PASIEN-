@@ -330,7 +330,7 @@ export function isHospitalMatch(
     }
 
     // Smart core hospital comparison stripping common Indonesian hospital prefixes (e.g. 'rsud', 'rsia', 'rs')
-    const stripPrefix = (name: string) => name.replace(/^(rsud|rsup|rsia|rsu|rs)/, '');
+    const stripPrefix = (name: string) => name.replace(/^(uobk|blud|uptd|upt|rumahsakitumumdaerah|rumahsakitumum|rumahsakit|rsud|rsup|rsia|rsu|rs)+/, '');
     const coreTarget = stripPrefix(normTargetName);
     const coreName = stripPrefix(sName);
     const coreHospName = stripPrefix(sHospName);
@@ -350,7 +350,7 @@ export function isHospitalMatch(
     if (sName.includes(normTargetUsername) || normTargetUsername.includes(sName)) {
       return true;
     }
-    const stripPrefix = (name: string) => name.replace(/^(rsud|rsup|rsia|rsu|rs)/, '');
+    const stripPrefix = (name: string) => name.replace(/^(uobk|blud|uptd|upt|rumahsakitumumdaerah|rumahsakitumum|rumahsakit|rsud|rsup|rsia|rsu|rs)+/, '');
     const coreUsername = stripPrefix(normTargetUsername);
     const coreName = stripPrefix(sName);
     const coreHospName = stripPrefix(sHospName);
@@ -495,34 +495,51 @@ export function invalidateHospitalAccountsCache() {
 }
 
 // 1. Fetch all surveys (strictly from Supabase, optimized with single-wave parallel pagination and instant cache)
-export async function getSurveys(hospitalId?: string): Promise<SurveyData[]> {
+export async function getSurveys(
+  hospitalId?: string,
+  accountHint?: { id?: string; username?: string; namaRs?: string; kodeRs?: string } | null
+): Promise<SurveyData[]> {
   const isSpecificHospital = Boolean(hospitalId && hospitalId !== 'admin' && hospitalId !== '__all__');
   const cacheKey = (hospitalId || '__all__').toLowerCase().trim();
 
-  // 1. Check in-memory cache
+  const filterForHospital = async (allSurveys: SurveyData[]): Promise<SurveyData[]> => {
+    const accounts = await getHospitalAccounts().catch(() => []);
+    const targetLower = (hospitalId || '').toLowerCase().trim();
+    const acc = accounts?.find((a: any) =>
+      a.id === hospitalId ||
+      a.id?.toLowerCase() === targetLower ||
+      a.username?.toLowerCase() === targetLower ||
+      (a.namaRs && a.namaRs.toLowerCase().trim() === targetLower) ||
+      (accountHint?.id && a.id === accountHint.id) ||
+      (accountHint?.username && a.username?.toLowerCase() === accountHint.username.toLowerCase()) ||
+      (accountHint?.namaRs && a.namaRs?.toLowerCase().trim() === accountHint.namaRs.toLowerCase().trim())
+    );
+    const uuid = acc?.id || accountHint?.id || hospitalId;
+    const username = acc?.username || accountHint?.username || hospitalId;
+    const hospitalNameResolved = acc?.namaRs || accountHint?.namaRs || hospitalId;
+    const kodeRsResolved = acc?.kodeRs || accountHint?.kodeRs;
+    const filtered = allSurveys.filter((s: any) =>
+      isHospitalMatch(s, username, uuid, hospitalNameResolved, kodeRsResolved)
+    );
+    if (filtered.length > 0) {
+      surveysCache.set(cacheKey, { data: filtered, expiry: Date.now() + SURVEYS_CACHE_TTL });
+    }
+    return filtered;
+  };
+
+  // 1. Check in-memory cache (skip empty cached entries for specific hospitals so retries always work)
   const cached = surveysCache.get(cacheKey);
-  if (cached && cached.expiry > Date.now()) {
+  if (cached && cached.expiry > Date.now() && (!isSpecificHospital || cached.data.length > 0)) {
     return cached.data;
   }
 
   // 2. Check if __all__ is already cached - if so, RS queries can filter directly from it in 0ms!
   const allCached = surveysCache.get('__all__');
-  if (allCached && allCached.expiry > Date.now()) {
+  if (allCached && allCached.expiry > Date.now() && allCached.data.length > 0) {
     if (!isSpecificHospital) {
       return allCached.data;
     }
-    const accounts = await getHospitalAccounts().catch(() => []);
-    const acc = accounts?.find((a: any) => 
-      a.id === hospitalId || 
-      a.username?.toLowerCase() === hospitalId?.toLowerCase() || 
-      (a.namaRs && a.namaRs.toLowerCase() === hospitalId?.toLowerCase())
-    );
-    const uuid = acc?.id || hospitalId;
-    const username = acc?.username || hospitalId;
-    const hospitalNameResolved = acc?.namaRs || hospitalId;
-    const filtered = allCached.data.filter((s: any) => isHospitalMatch(s, username, uuid, hospitalNameResolved, acc?.kodeRs));
-    surveysCache.set(cacheKey, { data: filtered, expiry: Date.now() + SURVEYS_CACHE_TTL });
-    return filtered;
+    return filterForHospital(allCached.data);
   }
 
   // 3. Promise deduplication on '__all__': fetch all pages in a SINGLE PARALLEL WAVE (~1.2s instead of ~3.2s)!
@@ -561,27 +578,31 @@ export async function getSurveys(hospitalId?: string): Promise<SurveyData[]> {
           return staleSurveysFallback || [];
         }
 
-        const totalCount = firstRes.count || (firstRes.data ? firstRes.data.length : 0);
-        const expectedPages = Math.max(1, Math.ceil(totalCount / limit));
+        const reportedCount = typeof firstRes.count === 'number' && firstRes.count > 0 ? firstRes.count : 0;
+        const expectedPagesFromCount = reportedCount > 0 ? Math.ceil(reportedCount / limit) : 0;
 
+        // Collect ALL non-empty pages from the initial wave (even if PostgREST/CORS returned count = null!)
         let allData: any[] = [];
-        const pagesToCollect = Math.min(INITIAL_WAVE_PAGES, expectedPages);
+        let lastInitialPageLen = 0;
 
-        for (let p = 0; p < pagesToCollect; p++) {
+        for (let p = 0; p < INITIAL_WAVE_PAGES; p++) {
           let res = initialResults[p];
-          if ((res.error || !res.data) && p < expectedPages) {
+          if ((res.error || !res.data) && (expectedPagesFromCount === 0 || p < expectedPagesFromCount)) {
             console.warn(`Retry fetching ahrq_surveys page ${p} due to:`, res.error?.message);
             res = await buildPageQuery(p, false);
           }
           if (res.data && res.data.length > 0) {
             allData = allData.concat(res.data);
+            if (p === INITIAL_WAVE_PAGES - 1) {
+              lastInitialPageLen = res.data.length;
+            }
           }
         }
 
-        // If database ever grows beyond 5,000 rows, fetch remaining pages >= 5 in parallel
-        if (expectedPages > INITIAL_WAVE_PAGES) {
+        // If database grows beyond 5,000 rows (either reported by count OR page 4 was full), fetch remaining waves!
+        if (expectedPagesFromCount > INITIAL_WAVE_PAGES) {
           const extraPromises = [];
-          for (let p = INITIAL_WAVE_PAGES; p < expectedPages; p++) {
+          for (let p = INITIAL_WAVE_PAGES; p < expectedPagesFromCount; p++) {
             extraPromises.push(buildPageQuery(p, false));
           }
           const extraResults = await Promise.all(extraPromises);
@@ -594,6 +615,14 @@ export async function getSurveys(hospitalId?: string): Promise<SurveyData[]> {
             if (res.data && res.data.length > 0) {
               allData = allData.concat(res.data);
             }
+          }
+        } else if (expectedPagesFromCount === 0 && lastInitialPageLen >= limit) {
+          // Unknown total count (e.g. CORS stripped Content-Range) and page 4 was full: keep paging sequentially up to 20 pages
+          for (let p = INITIAL_WAVE_PAGES; p < 20; p++) {
+            const res = await buildPageQuery(p, false);
+            if (!res.data || res.data.length === 0) break;
+            allData = allData.concat(res.data);
+            if (res.data.length < limit) break;
           }
         }
 
@@ -623,19 +652,7 @@ export async function getSurveys(hospitalId?: string): Promise<SurveyData[]> {
     if (!isSpecificHospital) {
       return allSurveys;
     }
-
-    const accounts = await getHospitalAccounts().catch(() => []);
-    const acc = accounts?.find((a: any) => 
-      a.id === hospitalId || 
-      a.username?.toLowerCase() === hospitalId?.toLowerCase() || 
-      (a.namaRs && a.namaRs.toLowerCase() === hospitalId?.toLowerCase())
-    );
-    const uuid = acc?.id || hospitalId;
-    const username = acc?.username || hospitalId;
-    const hospitalNameResolved = acc?.namaRs || hospitalId;
-    const filtered = allSurveys.filter((s: any) => isHospitalMatch(s, username, uuid, hospitalNameResolved, acc?.kodeRs));
-    surveysCache.set(cacheKey, { data: filtered, expiry: Date.now() + SURVEYS_CACHE_TTL });
-    return filtered;
+    return filterForHospital(allSurveys);
   } finally {
     inFlightSurveys.delete('__all__');
   }
@@ -2359,6 +2376,8 @@ export interface BenchmarkAuditLog {
 // Local memory / storage cache key fallbacks
 const LOCAL_BENCHMARK_REQUESTS_KEY = 'ahrq_benchmark_requests_v1';
 const LOCAL_BENCHMARK_AUDIT_LOGS_KEY = 'ahrq_benchmark_audit_logs_v1';
+const APP_SETTINGS_BENCHMARK_REQUESTS_KEY = 'BENCHMARK_REQUESTS_V2';
+const APP_SETTINGS_BENCHMARK_AUDIT_LOGS_KEY = 'BENCHMARK_AUDIT_LOGS_V2';
 
 function buildNormalizedIdSet(primary?: string, extras?: Array<string | undefined | null>): Set<string> {
   const set = new Set<string>();
@@ -2387,6 +2406,17 @@ export function matchesBenchmarkParty(
   const pname = (partyName || '').trim().toLowerCase();
   if (pid && idSet.has(pid)) return true;
   if (pname && idSet.has(pname)) return true;
+
+  // Normalized hospital name fallback (e.g. "RSUD Al-Mulk" <-> "UOBK RSUD AL-MULK")
+  const normPartyName = normalizeHospitalKey(partyName);
+  if (normPartyName.length >= 4) {
+    for (const ident of idSet) {
+      const normIdent = normalizeHospitalKey(ident);
+      if (normIdent.length >= 4 && normIdent === normPartyName) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -2470,22 +2500,132 @@ const CORE_BENCHMARK_LOG_COLS = new Set([
   'action_label'
 ]);
 
+// Direct uncached app_settings JSON reader/writer (avoids 5-min cache and avoids ON CONFLICT / tanggal_input constraints)
+async function readAppSettingsJsonUncached(supabase: any, key: string): Promise<{ ok: boolean; value: any; error?: any }> {
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', key)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      return { ok: false, value: null, error };
+    }
+    let val = data?.value ?? null;
+    if (typeof val === 'string') {
+      try {
+        val = JSON.parse(val);
+      } catch {}
+    }
+    return { ok: true, value: val };
+  } catch (e) {
+    return { ok: false, value: null, error: e };
+  }
+}
+
+async function writeAppSettingsJsonDirect(supabase: any, key: string, value: any): Promise<{ ok: boolean; error?: any }> {
+  const now = new Date().toISOString();
+  try {
+    const { data: existing, error: selErr } = await supabase
+      .from('app_settings')
+      .select('key')
+      .eq('key', key)
+      .limit(1);
+
+    if (!selErr && Array.isArray(existing) && existing.length > 0) {
+      const { error: updErr } = await supabase
+        .from('app_settings')
+        .update({ value, updated_at: now })
+        .eq('key', key);
+      if (!updErr) return { ok: true };
+    }
+
+    const { error: insErr } = await supabase
+      .from('app_settings')
+      .insert({ key, value, updated_at: now });
+    if (!insErr) return { ok: true };
+
+    const { error: fbErr } = await supabase
+      .from('app_settings')
+      .update({ value, updated_at: now })
+      .eq('key', key);
+    return { ok: !fbErr, error: fbErr || insErr };
+  } catch (e) {
+    return { ok: false, error: e };
+  }
+}
+
+async function readAppSettingsBenchmarkRequests(
+  supabase: any
+): Promise<{ ok: boolean; requests: BenchmarkRequest[]; deletedIds: string[]; error?: any }> {
+  const res = await readAppSettingsJsonUncached(supabase, APP_SETTINGS_BENCHMARK_REQUESTS_KEY);
+  if (!res.ok) return { ok: false, requests: [], deletedIds: [], error: res.error };
+  const rawRequests = Array.isArray(res.value?.requests) ? res.value.requests : [];
+  const deletedIds = Array.isArray(res.value?.deletedIds) ? res.value.deletedIds.map(String) : [];
+  return {
+    ok: true,
+    requests: rawRequests.filter((r: any) => r && r.id).map(mapToBenchmarkRequest),
+    deletedIds
+  };
+}
+
+async function writeAppSettingsBenchmarkRequests(
+  supabase: any,
+  requests: BenchmarkRequest[],
+  deletedIds: string[] = []
+): Promise<{ ok: boolean; error?: any }> {
+  const cleanDeleted = Array.from(new Set(deletedIds)).slice(0, 150);
+  return writeAppSettingsJsonDirect(supabase, APP_SETTINGS_BENCHMARK_REQUESTS_KEY, {
+    requests,
+    deletedIds: cleanDeleted,
+    updated_at: new Date().toISOString()
+  });
+}
+
+async function readAppSettingsBenchmarkAuditLogs(
+  supabase: any
+): Promise<{ ok: boolean; logs: BenchmarkAuditLog[]; error?: any }> {
+  const res = await readAppSettingsJsonUncached(supabase, APP_SETTINGS_BENCHMARK_AUDIT_LOGS_KEY);
+  if (!res.ok) return { ok: false, logs: [], error: res.error };
+  const rawLogs = Array.isArray(res.value?.logs) ? res.value.logs : [];
+  return {
+    ok: true,
+    logs: rawLogs.filter((l: any) => l && l.id).map(mapToBenchmarkAuditLog)
+  };
+}
+
+async function writeAppSettingsBenchmarkAuditLogs(
+  supabase: any,
+  logs: BenchmarkAuditLog[]
+): Promise<{ ok: boolean; error?: any }> {
+  return writeAppSettingsJsonDirect(supabase, APP_SETTINGS_BENCHMARK_AUDIT_LOGS_KEY, {
+    logs: logs.slice(0, 200),
+    updated_at: new Date().toISOString()
+  });
+}
+
 async function insertRowWithSchemaAdapt(
   supabase: any,
   table: 'benchmark_requests' | 'benchmark_audit_logs',
   payload: Record<string, any>
-): Promise<{ ok: boolean; error?: any }> {
+): Promise<{ ok: boolean; verifiedReadable: boolean; error?: any }> {
   const coreCols = table === 'benchmark_requests' ? CORE_BENCHMARK_REQ_COLS : CORE_BENCHMARK_LOG_COLS;
   const working: Record<string, any> = { ...payload };
   const stripped = new Set<string>();
 
   for (let attempt = 0; attempt < 8; attempt++) {
-    const { error } = await supabase.from(table).insert([working]);
-    if (!error) return { ok: true };
+    // Use .select('id') to verify the inserted row is actually readable across sessions (catches SELECT RLS blocks)
+    const { data, error } = await supabase.from(table).insert([working]).select('id');
+    if (!error) {
+      return { ok: true, verifiedReadable: Array.isArray(data) && data.length > 0 };
+    }
 
     const missingCol = extractMissingColumnFromError(error);
     if (!missingCol || coreCols.has(missingCol) || stripped.has(missingCol)) {
-      return { ok: false, error };
+      return { ok: false, verifiedReadable: false, error };
     }
 
     stripped.add(missingCol);
@@ -2499,7 +2639,7 @@ async function insertRowWithSchemaAdapt(
     delete working[missingCol];
   }
 
-  return { ok: false, error: new Error(`Melebihi batas adaptasi skema untuk tabel ${table}`) };
+  return { ok: false, verifiedReadable: false, error: new Error(`Melebihi batas adaptasi skema untuk tabel ${table}`) };
 }
 
 async function updateBenchmarkRequestRowWithSchemaAdapt(
@@ -2559,13 +2699,13 @@ async function readMasterBenchmarkRequests(supabase: any): Promise<{ ok: boolean
 }
 
 async function writeMasterBenchmarkRequests(supabase: any, requests: BenchmarkRequest[]): Promise<{ ok: boolean; error?: any }> {
-  const now = new Date().toISOString();
+  const nowDate = new Date().toISOString().split('T')[0];
   const { error } = await supabase.from('ahrq_surveys').upsert({
     id: 'MASTER_BENCHMARK_REQUESTS',
     nama_rs: '_MASTER_CONFIG_',
     unit_kerja: 'BENCHMARK_REQUESTS',
     jumlah_responden: requests.length,
-    tanggal_input: now,
+    tanggal_input: nowDate,
     dimensi_scores: { requests }
   });
   return { ok: !error, error };
@@ -2591,13 +2731,13 @@ async function readMasterBenchmarkAuditLogs(supabase: any): Promise<{ ok: boolea
 }
 
 async function writeMasterBenchmarkAuditLogs(supabase: any, logs: BenchmarkAuditLog[]): Promise<{ ok: boolean; error?: any }> {
-  const now = new Date().toISOString();
+  const nowDate = new Date().toISOString().split('T')[0];
   const { error } = await supabase.from('ahrq_surveys').upsert({
     id: 'MASTER_BENCHMARK_AUDIT_LOGS',
     nama_rs: '_MASTER_CONFIG_',
     unit_kerja: 'BENCHMARK_AUDIT_LOGS',
     jumlah_responden: logs.length,
-    tanggal_input: now,
+    tanggal_input: nowDate,
     dimensi_scores: { logs: logs.slice(0, 200) }
   });
   return { ok: !error, error };
@@ -2610,12 +2750,13 @@ export async function getRawBenchmarkAuditLogsInternal(_hospitalId?: string): Pr
 
   if (supabase) {
     try {
-      const [tableRes, masterRes] = await Promise.all([
+      const [tableRes, appRes, masterRes] = await Promise.all([
         supabase
           .from('benchmark_audit_logs')
           .select('*')
           .order('timestamp', { ascending: false })
           .limit(100),
+        readAppSettingsBenchmarkAuditLogs(supabase),
         readMasterBenchmarkAuditLogs(supabase)
       ]);
 
@@ -2624,6 +2765,16 @@ export async function getRawBenchmarkAuditLogsInternal(_hospitalId?: string): Pr
         for (const row of tableRes.data) {
           if (!row?.id) continue;
           mergedMap.set(String(row.id), mapToBenchmarkAuditLog(row));
+        }
+      }
+
+      if (appRes.ok) {
+        supabaseReachable = true;
+        for (const log of appRes.logs) {
+          if (!log.id) continue;
+          if (!mergedMap.has(log.id)) {
+            mergedMap.set(log.id, log);
+          }
         }
       }
 
@@ -2700,7 +2851,13 @@ export async function addBenchmarkAuditLog(logData: Omit<BenchmarkAuditLog, 'id'
   if (supabase) {
     try {
       const tableInsert = await insertRowWithSchemaAdapt(supabase, 'benchmark_audit_logs', newLog);
-      if (!tableInsert.ok) {
+      const appRead = await readAppSettingsBenchmarkAuditLogs(supabase);
+      const baseAppLogs = appRead.ok ? appRead.logs : [];
+      const appWrite = await writeAppSettingsBenchmarkAuditLogs(
+        supabase,
+        [newLog, ...baseAppLogs.filter(l => l.id !== newLog.id)]
+      );
+      if (!tableInsert.verifiedReadable && !appWrite.ok) {
         const masterRes = await readMasterBenchmarkAuditLogs(supabase);
         const currentLogs = masterRes.ok ? masterRes.logs : [];
         const updated = [newLog, ...currentLogs.filter(l => l.id !== newLog.id)];
@@ -2729,21 +2886,30 @@ export async function getRawBenchmarkRequestsInternal(_hospitalId?: string): Pro
   const supabase = getSupabaseClient();
   let supabaseReachable = false;
   const mergedMap = new Map<string, BenchmarkRequest>();
+  const deletedSet = new Set<string>();
 
   if (supabase) {
     try {
-      // Read BOTH dedicated table and fallback store in parallel to eliminate split-brain completely
-      const [tableRes, masterRes] = await Promise.all([
+      // Read ALL THREE stores in parallel to eliminate split-brain & RLS invisibility completely
+      const [tableRes, appRes, masterRes] = await Promise.all([
         supabase
           .from('benchmark_requests')
           .select('*')
           .order('created_at', { ascending: false })
           .limit(200),
+        readAppSettingsBenchmarkRequests(supabase),
         readMasterBenchmarkRequests(supabase)
       ]);
 
+      if (appRes.ok) {
+        supabaseReachable = true;
+        for (const delId of appRes.deletedIds) {
+          deletedSet.add(delId);
+        }
+      }
+
       const upsertIntoMap = (req: BenchmarkRequest) => {
-        if (!req.id) return;
+        if (!req.id || deletedSet.has(req.id)) return;
         const existing = mergedMap.get(req.id);
         if (!existing) {
           mergedMap.set(req.id, req);
@@ -2760,6 +2926,12 @@ export async function getRawBenchmarkRequestsInternal(_hospitalId?: string): Pro
         supabaseReachable = true;
         for (const row of tableRes.data) {
           if (row?.id) upsertIntoMap(mapToBenchmarkRequest(row));
+        }
+      }
+
+      if (appRes.ok) {
+        for (const req of appRes.requests) {
+          upsertIntoMap(req);
         }
       }
 
@@ -2839,6 +3011,16 @@ export async function createBenchmarkRequest(
     matchesBenchmarkParty(r.target_id, r.target_name, [reqData.target_id, reqData.target_name])
   );
   if (duplicatePending) {
+    // Ensure the existing pending request is mirrored to app_settings so target RS always sees it
+    const appRead = await readAppSettingsBenchmarkRequests(supabase);
+    const existingApp = appRead.ok ? appRead.requests : [];
+    if (!existingApp.some(r => r.id === duplicatePending.id)) {
+      await writeAppSettingsBenchmarkRequests(
+        supabase,
+        [duplicatePending, ...existingApp],
+        appRead.deletedIds.filter(id => id !== duplicatePending.id)
+      );
+    }
     return duplicatePending;
   }
 
@@ -2853,22 +3035,32 @@ export async function createBenchmarkRequest(
     updated_at: now
   };
 
-  // 1. Try dedicated benchmark_requests table with automatic schema adaptation
+  // 1. Try dedicated benchmark_requests table with automatic schema adaptation + read-back verification
   const tableInsert = await insertRowWithSchemaAdapt(supabase, 'benchmark_requests', newReq);
 
-  // 2. If table doesn't exist, schema mismatches, or RLS blocks it -> persist into ahrq_surveys master row
-  if (!tableInsert.ok) {
-    console.warn("benchmark_requests table insert fallback to MASTER_BENCHMARK_REQUESTS:", tableInsert.error);
+  // 2. ALWAYS mirror into app_settings (proven working cross-session store without RLS/schema issues)
+  const appRead = await readAppSettingsBenchmarkRequests(supabase);
+  const existingApp = appRead.ok ? appRead.requests : [];
+  const nextAppRequests = [newReq, ...existingApp.filter(r => r.id !== newReq.id)];
+  const appWrite = await writeAppSettingsBenchmarkRequests(
+    supabase,
+    nextAppRequests,
+    appRead.deletedIds.filter(id => id !== newReq.id)
+  );
+
+  // 3. Also persist into ahrq_surveys MASTER_BENCHMARK_REQUESTS if neither dedicated table nor app_settings succeeded
+  let masterWrite: { ok: boolean; error?: any } = { ok: false };
+  if (!tableInsert.verifiedReadable || !appWrite.ok) {
     const masterRead = await readMasterBenchmarkRequests(supabase);
     const existingMaster = masterRead.ok ? masterRead.requests : [];
     const updatedMaster = [newReq, ...existingMaster.filter(r => r.id !== newReq.id)];
-    const masterWrite = await writeMasterBenchmarkRequests(supabase, updatedMaster);
+    masterWrite = await writeMasterBenchmarkRequests(supabase, updatedMaster);
+  }
 
-    if (!masterWrite.ok) {
-      throw new Error(
-        `Gagal menyimpan permintaan benchmark ke database Supabase: ${masterWrite.error?.message || tableInsert.error?.message || 'Kesalahan koneksi'}`
-      );
-    }
+  if (!tableInsert.verifiedReadable && !appWrite.ok && !masterWrite.ok) {
+    throw new Error(
+      `Gagal menyimpan permintaan benchmark ke database Supabase: ${appWrite.error?.message || masterWrite.error?.message || tableInsert.error?.message || 'Kesalahan koneksi'}`
+    );
   }
 
   // Update localStorage cache only AFTER server persistence succeeds
@@ -2947,22 +3139,36 @@ export async function updateBenchmarkRequestStatus(
     updated_at: now
   });
 
-  // 2. Check master fallback store: update there if row wasn't updated in table OR already existed in master store
+  // 2. ALWAYS update in app_settings mirror store
+  const appRead = await readAppSettingsBenchmarkRequests(supabase);
+  const baseApp = appRead.ok ? appRead.requests : [];
+  const existsInApp = baseApp.some(r => r.id === requestId);
+  const nextApp = existsInApp
+    ? baseApp.map(r => (r.id === requestId ? updatedReq : r))
+    : [updatedReq, ...baseApp];
+  const appWrite = await writeAppSettingsBenchmarkRequests(
+    supabase,
+    nextApp,
+    appRead.deletedIds.filter(id => id !== requestId)
+  );
+
+  // 3. Also update MASTER_BENCHMARK_REQUESTS if it exists there OR if neither table nor app_settings succeeded
   const masterRead = await readMasterBenchmarkRequests(supabase);
   const existsInMaster = masterRead.ok && masterRead.requests.some(r => r.id === requestId);
+  let masterWrite: { ok: boolean; error?: any } = { ok: false };
 
-  if (!tableUpdate.updatedRow || existsInMaster) {
+  if (existsInMaster || (!tableUpdate.updatedRow && !appWrite.ok)) {
     const baseMaster = masterRead.ok ? masterRead.requests : [];
     const nextMaster = existsInMaster
       ? baseMaster.map(r => (r.id === requestId ? updatedReq : r))
       : [updatedReq, ...baseMaster];
-    const masterWrite = await writeMasterBenchmarkRequests(supabase, nextMaster);
+    masterWrite = await writeMasterBenchmarkRequests(supabase, nextMaster);
+  }
 
-    if (!masterWrite.ok && !tableUpdate.updatedRow) {
-      throw new Error(
-        `Gagal memperbarui status benchmark di database Supabase: ${masterWrite.error?.message || tableUpdate.error?.message || 'Kesalahan koneksi'}`
-      );
-    }
+  if (!tableUpdate.updatedRow && !appWrite.ok && !masterWrite.ok) {
+    throw new Error(
+      `Gagal memperbarui status benchmark di database Supabase: ${appWrite.error?.message || masterWrite.error?.message || tableUpdate.error?.message || 'Kesalahan koneksi'}`
+    );
   }
 
   if (typeof window !== 'undefined') {
@@ -3032,17 +3238,29 @@ export async function deleteBenchmarkRequest(requestId: string, performedBy?: st
       console.warn("Failed deleting benchmark_request from table:", e);
     }
 
+    // Remove from app_settings AND record deletedId tombstone so RLS-protected rows never resurrect
+    let appDeleted = false;
+    try {
+      const appRead = await readAppSettingsBenchmarkRequests(supabase);
+      const remainingApp = appRead.ok ? appRead.requests.filter(r => r.id !== requestId) : filtered;
+      const nextDeletedIds = [requestId, ...(appRead.deletedIds || []).filter(id => id !== requestId)];
+      const appWrite = await writeAppSettingsBenchmarkRequests(supabase, remainingApp, nextDeletedIds);
+      appDeleted = appWrite.ok;
+    } catch (e) {
+      console.warn("Failed cleaning app_settings benchmark requests:", e);
+    }
+
     try {
       const masterRead = await readMasterBenchmarkRequests(supabase);
       if (masterRead.ok && masterRead.requests.some(r => r.id === requestId)) {
         const remainingMaster = masterRead.requests.filter(r => r.id !== requestId);
         const masterWrite = await writeMasterBenchmarkRequests(supabase, remainingMaster);
-        if (!masterWrite.ok && !tableDeleted) {
+        if (!masterWrite.ok && !tableDeleted && !appDeleted) {
           throw new Error(`Gagal menghapus riwayat benchmark di database Supabase: ${masterWrite.error?.message}`);
         }
       }
     } catch (e: any) {
-      if (!tableDeleted) {
+      if (!tableDeleted && !appDeleted) {
         throw e;
       }
       console.warn("Failed cleaning MASTER_BENCHMARK_REQUESTS:", e);

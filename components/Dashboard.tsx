@@ -210,6 +210,18 @@ export default function Dashboard({
             }
           }
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'app_settings' },
+          (payload: any) => {
+            const changedKey = String(payload?.new?.key || payload?.old?.key || '');
+            if (changedKey === 'BENCHMARK_REQUESTS_V2' || changedKey === 'BENCHMARK_AUDIT_LOGS_V2') {
+              if (role !== 'admin') {
+                mutateBenchmarkRequests();
+              }
+            }
+          }
+        )
         .subscribe();
 
       return () => {
@@ -1058,7 +1070,12 @@ export default function Dashboard({
             namaRs={role === 'admin' && selectedRsFilter !== 'all' ? activeHospitalNameForLaporan : namaRs}
             accounts={accounts}
             requests={benchmarkRequests}
-            onRefreshRequests={mutateBenchmarkRequests}
+            onRefreshRequests={(nextData?: BenchmarkRequest[], shouldRevalidate?: boolean) => {
+              if (nextData !== undefined) {
+                return mutateBenchmarkRequests(nextData, { revalidate: shouldRevalidate ?? false });
+              }
+              return mutateBenchmarkRequests();
+            }}
             selectedYear={selectedYear}
             onYearChange={setSelectedYear}
           />

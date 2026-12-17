@@ -231,7 +231,7 @@ interface AnalisaDataTabProps {
   hospitalId: string;
   accounts?: HospitalAccount[];
   requests?: BenchmarkRequest[];
-  onRefreshRequests?: () => void;
+  onRefreshRequests?: (nextData?: BenchmarkRequest[], shouldRevalidate?: boolean) => void | Promise<any>;
   selectedYear?: string;
   onYearChange?: (year: string) => void;
 }
@@ -379,6 +379,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   const [isDropdownOpen, setIsDropdownOpen] = useState<boolean>(false);
   const [targetHospitalSurveys, setTargetHospitalSurveys] = useState<SurveyData[]>([]);
   const [isLoadingTargetSurveys, setIsLoadingTargetSurveys] = useState<boolean>(false);
+  const [targetSurveysLoaded, setTargetSurveysLoaded] = useState<boolean>(false);
   const [isSendingBenchmarkReq, setIsSendingBenchmarkReq] = useState<boolean>(false);
   const [benchmarkNotification, setBenchmarkNotification] = useState<string | null>(null);
 
@@ -387,6 +388,19 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     if (selectedBenchmarkHospitalId === 'default') return null;
     return accounts.find(a => a.id === selectedBenchmarkHospitalId || a.username === selectedBenchmarkHospitalId || a.namaRs === selectedBenchmarkHospitalId);
   }, [accounts, selectedBenchmarkHospitalId]);
+
+  // Guard against self-benchmark when switching accounts on the same browser
+  useEffect(() => {
+    if (selectedBenchmarkHospitalId === 'default') return;
+    const myIds = [hospitalId, identifier, namaRs].filter(Boolean);
+    const isSelfById = matchesBenchmarkParty(selectedBenchmarkHospitalId, selectedBenchmarkHospitalId, myIds);
+    const isSelfByTarget = selectedTargetHospital
+      ? matchesBenchmarkParty(selectedTargetHospital.id || selectedTargetHospital.username, selectedTargetHospital.namaRs, myIds)
+      : false;
+    if (isSelfById || isSelfByTarget) {
+      setSelectedBenchmarkHospitalId('default');
+    }
+  }, [selectedBenchmarkHospitalId, selectedTargetHospital, hospitalId, identifier, namaRs]);
 
   // Request status for selected hospital (matches id, username, or namaRs and picks the newest request)
   const currentRequestForSelectedHospital = useMemo(() => {
@@ -422,14 +436,17 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   useEffect(() => {
     if (selectedBenchmarkHospitalId !== 'default' && selectedTargetHospital && currentRequestForSelectedHospital?.status === 'approved') {
       let isMounted = true;
-      const targetId = selectedTargetHospital.id || selectedTargetHospital.username;
+      const targetId = selectedTargetHospital.id || selectedTargetHospital.username || selectedTargetHospital.namaRs;
 
-      const fetchTargetSurveys = () => {
+      const fetchTargetSurveys = (forceInvalidate = false) => {
         setIsLoadingTargetSurveys(true);
-        getSurveys(targetId)
+        if (forceInvalidate) {
+          invalidateSurveysCache(targetId);
+        }
+        getSurveys(targetId, selectedTargetHospital)
           .then(res => {
             if (!isMounted) return;
-            const valid = (res || []).filter(s => s && isSurveyResponse(s) && s.id !== 'MASTER_BENCHMARK' && !s.id.startsWith('LINK_CONFIG_') && !('token' in ((s.dimensiScores as any) || {})));
+            const valid = (res || []).filter(s => s && isSurveyResponse(s));
             setTargetHospitalSurveys(valid);
           })
           .catch(err => {
@@ -438,11 +455,14 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             setTargetHospitalSurveys([]);
           })
           .finally(() => {
-            if (isMounted) setIsLoadingTargetSurveys(false);
+            if (isMounted) {
+              setIsLoadingTargetSurveys(false);
+              setTargetSurveysLoaded(true);
+            }
           });
       };
 
-      fetchTargetSurveys();
+      fetchTargetSurveys(true);
 
       // Supabase realtime channel subscription if connected (event-driven, no egress-wasting interval polling)
       const supabase = getSupabaseClient();
@@ -451,8 +471,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         channel = supabase
           .channel(`public:ahrq_surveys:${targetId}`)
           .on('postgres_changes', { event: '*', schema: 'public', table: 'ahrq_surveys' }, () => {
-            invalidateSurveysCache(targetId);
-            fetchTargetSurveys();
+            fetchTargetSurveys(true);
           })
           .subscribe();
       }
@@ -465,6 +484,8 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       };
     } else {
       setTargetHospitalSurveys([]);
+      setTargetSurveysLoaded(false);
+      setIsLoadingTargetSurveys(false);
     }
   }, [selectedBenchmarkHospitalId, selectedTargetHospital, currentRequestForSelectedHospital?.status]);
 
@@ -473,7 +494,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     setIsSendingBenchmarkReq(true);
     try {
       const requesterAcc = accounts.find(a => a.id === hospitalId || a.username === identifier || a.namaRs === namaRs);
-      await createBenchmarkRequest({
+      const createdReq = await createBenchmarkRequest({
         requester_id: hospitalId || identifier,
         requester_name: namaRs,
         requester_email: requesterAcc?.emailRs || '',
@@ -485,7 +506,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       });
       setBenchmarkNotification(`Permintaan izin benchmark data berhasil dikirim ke ${selectedTargetHospital.namaRs}! Menunggu persetujuan.`);
       setTimeout(() => setBenchmarkNotification(null), 6000);
-      if (onRefreshRequests) onRefreshRequests();
+      if (onRefreshRequests) {
+        onRefreshRequests([createdReq, ...requests.filter(r => r.id !== createdReq.id)], false);
+        onRefreshRequests();
+      }
     } catch (err: any) {
       alert("Gagal mengirim permintaan: " + (err?.message || 'Terjadi kesalahan'));
     } finally {
@@ -639,7 +663,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, []);
 
   const filterTargetSurveysByYear = useCallback((targetSurveys: SurveyData[]) => {
-    const cleanSurveys = targetSurveys.filter(s => s && s.id && s.id !== 'MASTER_BENCHMARK' && !s.id.startsWith('LINK_CONFIG_') && !('token' in ((s.dimensiScores as any) || {})));
+    const cleanSurveys = targetSurveys.filter(s => s && isSurveyResponse(s));
     if (cleanSurveys.length === 0) return [];
     let filtered: SurveyData[] = [];
     if (mode === 'Tunggal') {
@@ -653,8 +677,26 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     return filtered.length > 0 ? filtered : cleanSurveys;
   }, [tahun1, tahun2, mode, matchesYear]);
 
+  const targetYearFallbackUsed = useMemo(() => {
+    if (selectedBenchmarkHospitalId === 'default' || !isSelectedTargetApproved || targetHospitalSurveys.length === 0) {
+      return false;
+    }
+    if (mode === 'Tunggal' && tahun1 === 'Semua Tahun') return false;
+    const cleanSurveys = targetHospitalSurveys.filter(s => s && isSurveyResponse(s));
+    const exactMatch = mode === 'Tunggal'
+      ? cleanSurveys.filter(s => matchesYear(s.tanggalInput, tahun1))
+      : cleanSurveys.filter(s => {
+          const y = extractYear(s.tanggalInput);
+          return y === tahun1 || y === tahun2;
+        });
+    return cleanSurveys.length > 0 && exactMatch.length === 0;
+  }, [selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, mode, tahun1, tahun2, matchesYear]);
+
   const masterBenchmarkData = useMemo(() => {
-    if (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0) {
+    if (selectedBenchmarkHospitalId !== 'default') {
+      if (!isSelectedTargetApproved || targetHospitalSurveys.length === 0) {
+        return undefined;
+      }
       const filteredTarget = filterTargetSurveysByYear(targetHospitalSurveys);
       const targetScores = computeDimensionScores(filteredTarget);
       const customMb: Record<string, { min: number; max: number; avg: number; positivePercent: number }> = {};
@@ -666,51 +708,27 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       return customMb;
     }
 
-    if (selectedBenchmarkHospitalId === 'default') {
-      const pilotMb: Record<string, { min: number; max: number; avg: number; positivePercent: number }> = {};
-      Object.keys(DIMENSI_INFO).forEach(dimId => {
-        const items = DIMENSI_ITEMS[dimId] || [];
-        let sumBm = 0;
-        items.forEach(item => {
-          const code = item.section + item.id + (item.isReversed ? 'R' : '');
-          const bmVal = BENCHMARK_ITEMS[code] || BENCHMARK_ITEMS[item.section + item.id];
-          if (bmVal !== undefined) {
-            sumBm += bmVal;
-          } else {
-            sumBm += 70;
-          }
-        });
-        const avgBm = items.length > 0 ? Math.round(sumBm / items.length) : 70;
-        const minBm = DIMENSI_INFO[dimId].benchmarkMin;
-        const maxBm = DIMENSI_INFO[dimId].benchmarkMax;
-        pilotMb[dimId] = { min: minBm, max: maxBm, avg: avgBm, positivePercent: avgBm };
-        pilotMb[DIMENSI_INFO[dimId].kode] = { min: minBm, max: maxBm, avg: avgBm, positivePercent: avgBm };
+    const pilotMb: Record<string, { min: number; max: number; avg: number; positivePercent: number }> = {};
+    Object.keys(DIMENSI_INFO).forEach(dimId => {
+      const items = DIMENSI_ITEMS[dimId] || [];
+      let sumBm = 0;
+      items.forEach(item => {
+        const code = item.section + item.id + (item.isReversed ? 'R' : '');
+        const bmVal = BENCHMARK_ITEMS[code] || BENCHMARK_ITEMS[item.section + item.id];
+        if (bmVal !== undefined) {
+          sumBm += bmVal;
+        } else {
+          sumBm += 70;
+        }
       });
-      return pilotMb;
-    }
-
-    // Default benchmark: calculate real-time national average from all other hospital surveys in Supabase
-    const otherHospitalsSurveys = surveys.filter(s => {
-      if (!s || !isSurveyResponse(s)) return false;
-      if (s.id === 'MASTER_BENCHMARK' || s.id.startsWith('LINK_CONFIG_')) return false;
-      if (hospitalId && ((s as any).hospital_id === hospitalId || s.namaRs === namaRs)) return false;
-      return true;
+      const avgBm = items.length > 0 ? Math.round(sumBm / items.length) : 70;
+      const minBm = DIMENSI_INFO[dimId].benchmarkMin;
+      const maxBm = DIMENSI_INFO[dimId].benchmarkMax;
+      pilotMb[dimId] = { min: minBm, max: maxBm, avg: avgBm, positivePercent: avgBm };
+      pilotMb[DIMENSI_INFO[dimId].kode] = { min: minBm, max: maxBm, avg: avgBm, positivePercent: avgBm };
     });
-
-    if (otherHospitalsSurveys.length > 0) {
-      const nationalScores = computeDimensionScores(otherHospitalsSurveys);
-      const nationalMb: Record<string, { min: number; max: number; avg: number; positivePercent: number }> = {};
-      nationalScores.forEach(ds => {
-        const val = parseFloat(ds.percentage.toFixed(1));
-        nationalMb[ds.id] = { min: val, max: val, avg: val, positivePercent: val };
-        nationalMb[ds.kode] = { min: val, max: val, avg: val, positivePercent: val };
-      });
-      return nationalMb;
-    }
-
-    const mb = surveys.find(s => s.id === 'MASTER_BENCHMARK');
-    return mb ? (mb.dimensiScores as any) : undefined;
-  }, [surveys, selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, filterTargetSurveysByYear, hospitalId, namaRs]);
+    return pilotMb;
+  }, [selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, filterTargetSurveysByYear]);
 
   const [benchmarkInteraksiData, setBenchmarkInteraksiData] = useState<BenchmarkInteraksi[]>([]);
 
@@ -755,10 +773,10 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     const getPct1 = (val: number) => totalValid1 > 0 ? (val / totalValid1) * 100 : 0;
     const getPct2 = (val: number) => totalValid2 > 0 ? (val / totalValid2) * 100 : 0;
 
-    // Calculate benchmark from active benchmark surveys (target hospital or national average)
-    const surveysToUse = (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0)
-      ? filterTargetSurveysByYear(targetHospitalSurveys)
-      : surveys.filter(s => isSurveyResponse(s) && s.id !== 'MASTER_BENCHMARK' && (!hospitalId || (s as any).hospital_id !== hospitalId));
+    // Calculate benchmark strictly from approved target hospital when a real RS is selected
+    const surveysToUse = selectedBenchmarkHospitalId !== 'default'
+      ? (isSelectedTargetApproved && targetHospitalSurveys.length > 0 ? filterTargetSurveysByYear(targetHospitalSurveys) : [])
+      : [];
 
     const { counts: targetCounts, totalValid: targetValid } = computeGradeCounts(surveysToUse);
 
@@ -837,17 +855,14 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   }, [actualSurveys, tahun2, matchesYear]);
 
   const activeBenchmarkSurveys = useMemo(() => {
-    if (selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && targetHospitalSurveys.length > 0) {
-      return filterTargetSurveysByYear(targetHospitalSurveys);
+    if (selectedBenchmarkHospitalId !== 'default') {
+      if (isSelectedTargetApproved && targetHospitalSurveys.length > 0) {
+        return filterTargetSurveysByYear(targetHospitalSurveys);
+      }
+      return [];
     }
-    // Default national benchmark: all other hospital survey responses in database
-    return surveys.filter(s => {
-      if (!s || !isSurveyResponse(s)) return false;
-      if (s.id === 'MASTER_BENCHMARK' || s.id.startsWith('LINK_CONFIG_')) return false;
-      if (hospitalId && ((s as any).hospital_id === hospitalId || s.namaRs === namaRs)) return false;
-      return true;
-    });
-  }, [selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, surveys, filterTargetSurveysByYear, hospitalId, namaRs]);
+    return [];
+  }, [selectedBenchmarkHospitalId, isSelectedTargetApproved, targetHospitalSurveys, filterTargetSurveysByYear]);
 
   const targetDemografiStats = useMemo(() => {
     let surveysToUse: SurveyData[] = activeBenchmarkSurveys;
@@ -1016,7 +1031,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
   const combinedData = useMemo(() => {
     return dataTahun1.map((d1, i) => {
       const d2 = dataTahun2[i];
-      let bVal = d1.percentage;
+      let bVal = 0;
       let bMin = d1.benchmarkMin;
       let bMax = d1.benchmarkMax;
 
@@ -1035,7 +1050,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         }
       } else if (masterBenchmarkData && (masterBenchmarkData as any)[d1.id]) {
         const m = (masterBenchmarkData as any)[d1.id];
-        bVal = m.positivePercent ?? m.avg ?? bVal;
+        bVal = m.positivePercent ?? m.avg ?? 0;
         bMin = m.min ?? bMin;
         bMax = m.max ?? bMax;
       }
@@ -3882,9 +3897,27 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                       <div className="flex flex-col justify-end">
                         <span className="text-[11px] font-bold text-slate-700 hidden sm:block mb-1">&nbsp;</span>
                         {isSelectedTargetApproved ? (
-                          <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>Izin Disetujui (Data Realtime)</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-xs flex items-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span>
+                                Izin Disetujui{' '}
+                                {isLoadingTargetSurveys
+                                  ? '(Menyinkronkan...)'
+                                  : `(${targetHospitalSurveys.length} Responden)`}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveView('benchmark');
+                                setBenchmarkSubView(null);
+                              }}
+                              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <span>Lihat Perbandingan</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         ) : currentRequestForSelectedHospital?.status === 'pending' ? (
                           <button
@@ -4032,7 +4065,94 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
             </div>
 
             {activeView === 'benchmark' ? (
-              !benchmarkSubView ? (
+              selectedBenchmarkHospitalId !== 'default' && !isSelectedTargetApproved ? (
+                <div className="w-full max-w-2xl mx-auto bg-white border border-slate-200 rounded-[28px] p-8 md:p-10 shadow-lg text-center space-y-5 my-4">
+                  <div className="w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+                    <Lock className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-2">
+                    <h2 className="text-xl font-extrabold text-slate-800">
+                      Akses Data Benchmark {activeBenchmarkLabel} Belum Aktif
+                    </h2>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {currentRequestForSelectedHospital?.status === 'pending' ? (
+                        <>Permintaan izin benchmark Anda kepada <strong>{activeBenchmarkLabel}</strong> sedang <strong>Menunggu Persetujuan</strong>. Data perbandingan akan otomatis terbuka secara realtime begitu disetujui.</>
+                      ) : currentRequestForSelectedHospital?.status === 'rejected' ? (
+                        <>Permintaan izin benchmark Anda kepada <strong>{activeBenchmarkLabel}</strong> sebelumnya <strong>Ditolak</strong>. Anda dapat mengajukan ulang permintaan izin benchmark.</>
+                      ) : currentRequestForSelectedHospital?.status === 'revoked' ? (
+                        <>Akses benchmark ke <strong>{activeBenchmarkLabel}</strong> telah <strong>Dicabut</strong> oleh rumah sakit tujuan. Ajukan ulang permintaan jika membutuhkan akses kembali.</>
+                      ) : (
+                        <>Untuk menjaga kerahasiaan data antar rumah sakit, Anda perlu mengirim permintaan izin benchmark terlebih dahulu kepada <strong>{activeBenchmarkLabel}</strong> sebelum dapat melihat data perbandingannya.</>
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                    {currentRequestForSelectedHospital?.status === 'pending' ? (
+                      <div className="px-5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-bold text-xs flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-amber-600 animate-spin" />
+                        <span>Menunggu Persetujuan dari {activeBenchmarkLabel}</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSendingBenchmarkReq}
+                        onClick={handleSendBenchmarkRequest}
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Handshake className="w-4 h-4" />
+                        <span>
+                          {(currentRequestForSelectedHospital?.status === 'rejected' || currentRequestForSelectedHospital?.status === 'revoked')
+                            ? 'Kirim Ulang Permintaan Benchmark'
+                            : 'Kirim Permintaan Benchmark'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBenchmarkHospitalId('default')}
+                      className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-all cursor-pointer"
+                    >
+                      Bandingkan dengan RS Uji Coba
+                    </button>
+                  </div>
+                </div>
+              ) : (
+              <div className="w-full space-y-5">
+                {/* Realtime target hospital sync status bar */}
+                {selectedBenchmarkHospitalId !== 'default' && isSelectedTargetApproved && (
+                  isLoadingTargetSurveys ? (
+                    <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl text-xs font-bold text-blue-800 flex items-center gap-2.5">
+                      <RefreshCw className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                      <span>Menyinkronkan data survei realtime dari {activeBenchmarkLabel}...</span>
+                    </div>
+                  ) : targetSurveysLoaded && targetHospitalSurveys.length === 0 ? (
+                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">Data Responden {activeBenchmarkLabel} Belum Tersedia</p>
+                        <p className="text-amber-700 mt-0.5">
+                          Izin benchmark sudah disetujui, namun {activeBenchmarkLabel} belum memiliki data kuesioner responden di database sehingga nilai pembanding saat ini 0%.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          Terhubung Realtime dengan <strong>{activeBenchmarkLabel}</strong> ({targetHospitalSurveys.length} responden survei)
+                        </span>
+                      </div>
+                      {targetYearFallbackUsed && (
+                        <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 border border-amber-200 px-2.5 py-1 rounded-lg">
+                          Info: {activeBenchmarkLabel} belum memiliki data tahun {tahun1}; menampilkan keseluruhan data yang tersedia.
+                        </span>
+                      )}
+                    </div>
+                  )
+                )}
+
+              {!benchmarkSubView ? (
                 <div className="w-full space-y-6">
                   {/* Period selection */}
                   <div className="flex flex-col md:flex-row items-center justify-between bg-white border border-slate-200 p-4 rounded-[20px] shadow-sm">
@@ -4310,14 +4430,36 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                           </div>
                                           <span className="text-sm font-bold text-slate-700 w-10 text-right">{row['Tahun 2'].toFixed(0)}%</span>
                                         </div>
+                                        {/* Bar Pembanding */}
+                                        <div className="flex items-center gap-3 w-full pt-1 border-t border-slate-100">
+                                          <span className="text-[10px] text-emerald-700 font-bold w-14 text-right truncate" title={activeBenchmarkLabel}>Mitra</span>
+                                          <div className="flex-1 bg-slate-100 rounded-r-md h-5 relative overflow-hidden flex items-center border-y border-r border-slate-200 shadow-inner">
+                                            <div 
+                                              style={{ transformOrigin: 'left', width: `${row.Benchmark}%` }}
+                                              className={`h-full ${getBarColor(row.Benchmark)} opacity-85 relative group-hover:brightness-110 transform-gpu shadow-[2px_3px_6px_rgba(15,23,42,0.25)]`}
+                                            >
+                                              <div className="absolute inset-0 bg-gradient-to-r from-transparent to-white/20"></div>
+                                            </div>
+                                          </div>
+                                          <span className="text-xs font-bold text-emerald-700 w-10 text-right">{row.Benchmark.toFixed(1)}%</span>
+                                        </div>
                                       </div>
                                     )}
                                   </td>
-                                  {selectedBenchmarkHospitalId === 'default' && (
+                                  {selectedBenchmarkHospitalId === 'default' ? (
                                     <td className="p-0 border-l border-slate-200 text-center font-bold text-slate-700 text-sm align-middle bg-slate-50">
                                       <div className="flex h-full items-center justify-center min-h-[60px]">
                                         <span className="w-1/2 py-2">{row.BenchmarkMin}%</span>
                                         <span className="w-1/2 py-2 border-l border-slate-200">{row.BenchmarkMax}%</span>
+                                      </div>
+                                    </td>
+                                  ) : (
+                                    <td className="p-3 border-l border-slate-200 text-center align-middle bg-slate-50">
+                                      <div className="flex flex-col items-center justify-center gap-1">
+                                        <span className="text-sm font-black text-emerald-700">{row.Benchmark.toFixed(1)}%</span>
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${(row.Capaian - row.Benchmark) >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                                          {(row.Capaian - row.Benchmark) >= 0 ? `▲ +${(row.Capaian - row.Benchmark).toFixed(1)}%` : `▼ ${(row.Capaian - row.Benchmark).toFixed(1)}%`}
+                                        </span>
                                       </div>
                                     </td>
                                   )}
@@ -4854,16 +4996,20 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                         }
 
                         if (!bmStat) {
-                          const bmStatRaw = calculateQuestionStats(q, activeBenchmarkSurveys.length > 0 ? activeBenchmarkSurveys : undefined);
-                          bmStat = bmStatRaw;
-                          if (!bmStat || bmStat.total === 0) {
+                          if (selectedBenchmarkHospitalId !== 'default') {
+                            // Strictly use real approved target hospital surveys (never fake with static US benchmark data)
+                            bmStat = activeBenchmarkSurveys.length > 0
+                              ? calculateQuestionStats(q, activeBenchmarkSurveys)
+                              : {
+                                  pos: 0, neu: 0, neg: 0, missing: 0, total: 0,
+                                  posPercent: 0, neuPercent: 0, negPercent: 0, missingPercent: 0
+                                };
+                          } else {
                             const qCode = q.section + q.id;
                             const exactBmVal = BENCHMARK_ITEMS[qCode] || BENCHMARK_ITEMS[q.code];
-                            const dimBmVal = exactBmVal !== undefined 
-                              ? exactBmVal 
-                              : (masterBenchmarkData && (masterBenchmarkData as any)[dimId]
-                                ? ((masterBenchmarkData as any)[dimId].positivePercent ?? (masterBenchmarkData as any)[dimId].avg ?? (masterBenchmarkData as any)[dimId].min ?? 75)
-                                : (DIMENSI_INFO[dimId] ? (DIMENSI_INFO[dimId].benchmarkMin + DIMENSI_INFO[dimId].benchmarkMax) / 2 : 75));
+                            const dimBmVal = exactBmVal !== undefined
+                              ? exactBmVal
+                              : (DIMENSI_INFO[dimId] ? (DIMENSI_INFO[dimId].benchmarkMin + DIMENSI_INFO[dimId].benchmarkMax) / 2 : 75);
                             const bmPosP = Math.min(100, Math.max(0, Math.round(dimBmVal)));
                             const bmNeuP = Math.min(100 - bmPosP, 15);
                             const bmNegP = Math.max(0, 100 - bmPosP - bmNeuP);
@@ -5052,12 +5198,21 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                                         )}
                                       </div>
                                     </td>
-                                    {/* Benchmark MIN & MAX on the right */}
-                                    {selectedBenchmarkHospitalId === 'default' && (
+                                    {/* Benchmark MIN & MAX (default) or real partner RS positive % & gap */}
+                                    {selectedBenchmarkHospitalId === 'default' ? (
                                       <td className="p-0 border-l border-slate-200/50 text-center font-bold text-slate-700 text-xs align-middle bg-slate-50/60 w-44">
                                         <div className="flex h-full items-center justify-center min-h-[50px]">
                                           <span className="w-1/2 py-2">{(bmStat as any).min ?? bMin}%</span>
                                           <span className="w-1/2 py-2 border-l border-slate-200/50">{(bmStat as any).max ?? bMax}%</span>
+                                        </div>
+                                      </td>
+                                    ) : (
+                                      <td className="p-3 border-l border-slate-200/50 text-center align-middle bg-slate-50/60 w-44">
+                                        <div className="flex flex-col items-center justify-center gap-1">
+                                          <span className="text-sm font-black text-emerald-700">{bmStat.posPercent}%</span>
+                                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${(stat.posPercent - bmStat.posPercent) >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                                            {(stat.posPercent - bmStat.posPercent) >= 0 ? `▲ +${stat.posPercent - bmStat.posPercent}%` : `▼ ${stat.posPercent - bmStat.posPercent}%`}
+                                          </span>
                                         </div>
                                       </td>
                                     )}
@@ -5094,8 +5249,14 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             
                             <div className="flex items-center gap-4">
                               <div className="px-5 py-3 bg-white border border-slate-200 rounded-2xl shadow-sm text-center hidden md:block">
-                                <p className="text-[10px] text-slate-400 font-bold uppercase mb-0.5 tracking-tight">Benchmark Dimensi (AHRQ)</p>
-                                <p className="text-[13px] font-black text-slate-700">{bMin}.0% - {bMax}.0%</p>
+                                <p className="text-[10px] text-slate-400 font-bold uppercase mb-0.5 tracking-tight">
+                                  {selectedBenchmarkHospitalId === 'default' ? 'Benchmark Dimensi (RS Uji Coba)' : `Benchmark (${activeBenchmarkLabel})`}
+                                </p>
+                                <p className="text-[13px] font-black text-slate-700">
+                                  {selectedBenchmarkHospitalId === 'default'
+                                    ? `${bMin}% - ${bMax}%`
+                                    : `${Number(bMin || 0).toFixed(1)}%`}
+                                </p>
                               </div>
                               <div className="w-14 h-14 bg-teal-50 border border-teal-100 rounded-2xl flex items-center justify-center text-teal-500 shadow-sm shadow-teal-500/10">
                                 <TrendingUp className="w-7 h-7" />
@@ -5124,6 +5285,8 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                     Data untuk analisis {benchmarkSubView.toLowerCase()} akan ditampilkan di sini.
                   </p>
                 </div>
+              )}
+              </div>
               )
             ) : activeView === 'hospital' ? (
               !hospitalSubView ? (

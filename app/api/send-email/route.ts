@@ -13,21 +13,71 @@ function cleanEnvValue(value: string | undefined): string | undefined {
   return cleaned;
 }
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+const ALLOWED_HOSTS = new Set([
+  'surveibudayakeselamatanpasien.com',
+  'www.surveibudayakeselamatanpasien.com',
+  'localhost',
+  '127.0.0.1'
+]);
 
-export async function OPTIONS() {
+function isAllowedOrigin(origin: string | null, reqHost: string | null): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    const hostNoPort = parsed.hostname.toLowerCase();
+    const reqHostNoPort = (reqHost || '').split(':')[0].toLowerCase();
+    if (reqHostNoPort && hostNoPort === reqHostNoPort) return true;
+    if (ALLOWED_HOSTS.has(hostNoPort)) return true;
+    if (hostNoPort.endsWith('.vercel.app') && hostNoPort.includes('survei-budaya-keselamatan-pasien')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildCorsHeaders(req: NextRequest): Record<string, string> {
+  const origin = req.headers.get('origin');
+  const reqHost = req.headers.get('host');
+  const allowOrigin = isAllowedOrigin(origin, reqHost) ? (origin as string) : '';
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-ahrq-mail-client',
+    'Vary': 'Origin',
+  };
+  if (allowOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowOrigin;
+  }
+  return headers;
+}
+
+export async function OPTIONS(req: NextRequest) {
   return new NextResponse(null, {
     status: 200,
-    headers: corsHeaders,
+    headers: buildCorsHeaders(req),
   });
 }
 
 export async function POST(req: NextRequest) {
+  const corsHeaders = buildCorsHeaders(req);
   try {
+    const secFetchSite = (req.headers.get('sec-fetch-site') || '').toLowerCase();
+    const reqHost = req.headers.get('host');
+    const origin = req.headers.get('origin');
+    const referer = req.headers.get('referer');
+    const mailClientHeader = (req.headers.get('x-ahrq-mail-client') || '').trim();
+
+    if (
+      secFetchSite === 'cross-site' ||
+      (origin && !isAllowedOrigin(origin, reqHost)) ||
+      (referer && !isAllowedOrigin(referer, reqHost)) ||
+      mailClientHeader !== 'system'
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Akses pengiriman email ditolak." },
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
     let bodyData: any = {};
     try {
       bodyData = await req.json();
@@ -39,10 +89,15 @@ export async function POST(req: NextRequest) {
     }
 
     const { to, subject, body, html } = bodyData;
+    const cleanTo = typeof to === 'string' ? to.replace(/[\r\n]/g, '').trim() : '';
+    const cleanSubject = typeof subject === 'string'
+      ? subject.replace(/[\r\n]/g, ' ').trim().slice(0, 250)
+      : 'Notifikasi Sistem AHRQ SOPS 2.0';
+    const cleanBody = typeof body === 'string' ? body.slice(0, 20000) : '';
 
-    if (!to) {
+    if (!cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
       return NextResponse.json(
-        { success: false, error: "Email penerima (to) wajib diisi." },
+        { success: false, error: "Alamat email penerima (to) tidak valid." },
         { status: 400, headers: corsHeaders }
       );
     }
@@ -55,7 +110,7 @@ export async function POST(req: NextRequest) {
     const fromName = cleanEnvValue(process.env.SMTP_FROM_NAME) || "Sistem Survei AHRQ SOPS 2.0";
 
     if (!host || !user || !pass) {
-      console.log(`[Email Log - SMTP Not Configured]\nKe: ${to}\nSubjek: ${subject}\nIsi:\n${body}\n--------------------`);
+      console.log(`[Email Log - SMTP Not Configured]\nKe: ${cleanTo}\nSubjek: ${cleanSubject}\nIsi:\n${cleanBody}\n--------------------`);
       return NextResponse.json(
         { 
           success: true, 
@@ -78,17 +133,17 @@ export async function POST(req: NextRequest) {
 
     const mailOptions: any = {
       from: `"${fromName}" <${user}>`,
-      to,
-      subject: subject || "Notifikasi Sistem AHRQ SOPS 2.0",
-      text: body || "",
+      to: cleanTo,
+      subject: cleanSubject || "Notifikasi Sistem AHRQ SOPS 2.0",
+      text: cleanBody,
     };
 
-    if (html) {
-      mailOptions.html = html;
+    if (html && typeof html === 'string') {
+      mailOptions.html = html.slice(0, 50000);
     }
 
     const info = await transporter.sendMail(mailOptions);
-    console.log(`[Email Sent] MessageId: ${info.messageId} to ${to}`);
+    console.log(`[Email Sent] MessageId: ${info.messageId} to ${cleanTo}`);
 
     return NextResponse.json(
       { 

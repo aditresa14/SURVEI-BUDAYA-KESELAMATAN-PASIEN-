@@ -6,11 +6,77 @@ import { getSupabaseClient } from "@/lib/supabase";
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+const ALLOWED_HOSTS = new Set([
+  'surveibudayakeselamatanpasien.com',
+  'www.surveibudayakeselamatanpasien.com',
+  'localhost',
+  '127.0.0.1'
+]);
+
+function isAllowedOrigin(origin: string | null, reqHost: string | null): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    const hostNoPort = parsed.hostname.toLowerCase();
+    const reqHostNoPort = (reqHost || '').split(':')[0].toLowerCase();
+    if (reqHostNoPort && hostNoPort === reqHostNoPort) return true;
+    if (ALLOWED_HOSTS.has(hostNoPort)) return true;
+    if (hostNoPort.endsWith('.vercel.app') && hostNoPort.includes('survei-budaya-keselamatan-pasien')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildCorsHeaders(req: NextRequest): Record<string, string> {
+  const origin = req.headers.get('origin');
+  const reqHost = req.headers.get('host');
+  const allowOrigin = isAllowedOrigin(origin, reqHost) ? (origin as string) : '';
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-ahrq-backup-client, x-backup-secret',
+    'Vary': 'Origin',
+  };
+  if (allowOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowOrigin;
+  }
+  return headers;
+}
+
+function verifyBackupAccess(req: NextRequest, allowedClients: string[]): { ok: boolean; error?: string } {
+  const secFetchSite = (req.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return { ok: false, error: 'Akses lintas-origin ditolak.' };
+  }
+
+  const reqHost = req.headers.get('host');
+  const origin = req.headers.get('origin');
+  if (origin && !isAllowedOrigin(origin, reqHost)) {
+    return { ok: false, error: 'Origin tidak diizinkan.' };
+  }
+
+  const referer = req.headers.get('referer');
+  if (referer && !isAllowedOrigin(referer, reqHost)) {
+    return { ok: false, error: 'Referer tidak diizinkan.' };
+  }
+
+  // Require explicit internal client header (blocks direct browser URL hits & unauthenticated external scraping)
+  const clientHeader = (req.headers.get('x-ahrq-backup-client') || '').trim();
+  if (!allowedClients.includes(clientHeader)) {
+    return { ok: false, error: 'Akses ditolak. Endpoint cadangan hanya dapat diakses melalui panel Administrator.' };
+  }
+
+  // Optional extra shared secret if configured in environment variables
+  const envSecret = process.env.BACKUP_ADMIN_SECRET?.trim();
+  if (envSecret && clientHeader === 'admin-panel') {
+    const provided = (req.headers.get('x-backup-secret') || '').trim();
+    if (provided !== envSecret) {
+      return { ok: false, error: 'Kunci otorisasi cadangan tidak valid.' };
+    }
+  }
+
+  return { ok: true };
+}
 
 const gdriveBase = path.join("G:", "My Drive");
 const gdriveTargetDir = path.join(gdriveBase, "BACKUP_SURVEI_BUDAYA_KESELAMATAN_PASIEN");
@@ -56,6 +122,52 @@ function writeBackupFiles(jsonData: Record<string, any>) {
   return { gdriveWritten, localWritten: true };
 }
 
+// Paginated helper so PostgREST's 1,000-row cap never truncates backups
+async function fetchAllRowsPaginated(
+  supabase: any,
+  table: string,
+  uniqueKey: string,
+  orderCol?: string
+): Promise<any[]> {
+  const pageSize = 1000;
+  const maxPages = 50; // Safety ceiling: up to 50,000 rows
+  const uniqueMap = new Map<string, any>();
+
+  for (let page = 0; page < maxPages; page++) {
+    let query = supabase
+      .from(table)
+      .select('*')
+      .range(page * pageSize, (page + 1) * pageSize - 1);
+
+    if (orderCol) {
+      query = query.order(orderCol, { ascending: false, nullsFirst: false });
+    }
+    if (uniqueKey && uniqueKey !== orderCol) {
+      query = query.order(uniqueKey, { ascending: false });
+    }
+
+    const { data, error } = await query;
+    if (error || !Array.isArray(data) || data.length === 0) {
+      break;
+    }
+
+    for (const row of data) {
+      const k = row?.[uniqueKey];
+      if (k !== undefined && k !== null) {
+        uniqueMap.set(String(k), row);
+      } else {
+        uniqueMap.set(`__idx_${page}_${uniqueMap.size}`, row);
+      }
+    }
+
+    if (data.length < pageSize) {
+      break;
+    }
+  }
+
+  return Array.from(uniqueMap.values());
+}
+
 // Fetch complete dataset from Supabase or local fallback
 async function fetchFullDatabaseSnapshot() {
   const supabase = getSupabaseClient();
@@ -71,19 +183,19 @@ async function fetchFullDatabaseSnapshot() {
   if (supabase) {
     try {
       const [surveysRes, accountsRes, settingsRes] = await Promise.allSettled([
-        supabase.from("ahrq_surveys").select("*").order("created_at", { ascending: false }),
-        supabase.from("hospital_accounts").select("*"),
-        supabase.from("app_settings").select("*"),
+        fetchAllRowsPaginated(supabase, "ahrq_surveys", "id", "created_at"),
+        fetchAllRowsPaginated(supabase, "hospital_accounts", "id", "created_at"),
+        fetchAllRowsPaginated(supabase, "app_settings", "key", "updated_at"),
       ]);
 
-      if (surveysRes.status === "fulfilled" && surveysRes.value.data) {
-        snapshot.surveys = surveysRes.value.data;
+      if (surveysRes.status === "fulfilled" && Array.isArray(surveysRes.value)) {
+        snapshot.surveys = surveysRes.value;
       }
-      if (accountsRes.status === "fulfilled" && accountsRes.value.data) {
-        snapshot.hospital_accounts = accountsRes.value.data;
+      if (accountsRes.status === "fulfilled" && Array.isArray(accountsRes.value)) {
+        snapshot.hospital_accounts = accountsRes.value;
       }
-      if (settingsRes.status === "fulfilled" && settingsRes.value.data) {
-        snapshot.app_settings = settingsRes.value.data;
+      if (settingsRes.status === "fulfilled" && Array.isArray(settingsRes.value)) {
+        snapshot.app_settings = settingsRes.value;
       }
     } catch (e) {
       console.warn("Error querying Supabase for snapshot:", e);
@@ -104,14 +216,23 @@ async function fetchFullDatabaseSnapshot() {
   return snapshot;
 }
 
-export async function OPTIONS() {
+export async function OPTIONS(req: NextRequest) {
   return new NextResponse(null, {
     status: 200,
-    headers: corsHeaders,
+    headers: buildCorsHeaders(req),
   });
 }
 
 export async function GET(req: NextRequest) {
+  const corsHeaders = buildCorsHeaders(req);
+  const access = verifyBackupAccess(req, ['admin-panel']);
+  if (!access.ok) {
+    return NextResponse.json(
+      { success: false, error: access.error },
+      { status: 403, headers: corsHeaders }
+    );
+  }
+
   const { searchParams } = new URL(req.url);
   const getBackupStatus = searchParams.get("getBackupStatus");
   const syncGdriveNow = searchParams.get("syncGdriveNow");
@@ -221,6 +342,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const corsHeaders = buildCorsHeaders(req);
   try {
     let bodyData: any = {};
     try {
@@ -233,6 +355,14 @@ export async function POST(req: NextRequest) {
     }
 
     const { action, payload, clientSnapshot } = bodyData;
+    const requiredClients = action === "restore" ? ['admin-panel'] : ['admin-panel', 'realtime-sync'];
+    const access = verifyBackupAccess(req, requiredClients);
+    if (!access.ok) {
+      return NextResponse.json(
+        { success: false, error: access.error },
+        { status: 403, headers: corsHeaders }
+      );
+    }
 
     // A. RESTORE ACTION: Restore database from an uploaded backup JSON file
     if (action === "restore") {
@@ -263,8 +393,12 @@ export async function POST(req: NextRequest) {
       if (supabase) {
         try {
           if (Array.isArray(dataToRestore.surveys) && dataToRestore.surveys.length > 0) {
-            const { error: sErr } = await supabase.from("ahrq_surveys").upsert(dataToRestore.surveys, { onConflict: "id" });
-            if (!sErr) restoredSurveys = dataToRestore.surveys.length;
+            const batchSize = 200;
+            for (let i = 0; i < dataToRestore.surveys.length; i += batchSize) {
+              const batch = dataToRestore.surveys.slice(i, i + batchSize);
+              const { error: sErr } = await supabase.from("ahrq_surveys").upsert(batch, { onConflict: "id" });
+              if (!sErr) restoredSurveys += batch.length;
+            }
           }
           if (Array.isArray(dataToRestore.hospital_accounts) && dataToRestore.hospital_accounts.length > 0) {
             const { error: aErr } = await supabase.from("hospital_accounts").upsert(dataToRestore.hospital_accounts, { onConflict: "id" });
@@ -290,7 +424,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // B. REALTIME AUTO-SYNC: Triggered whenever data is created/updated/deleted
+    // B. REALTIME AUTO-SYNC: Skip heavy snapshot on Vercel serverless cloud where local disk/G: drive is unavailable
+    const gdriveAvailable = fs.existsSync(gdriveBase);
+    if (process.env.VERCEL === "1" && !gdriveAvailable) {
+      return NextResponse.json(
+        {
+          success: true,
+          skippedCloud: true,
+          message: "Auto-sync lokal dilewati pada lingkungan cloud (data tersimpan aman di Supabase).",
+          gdriveWritten: false,
+          timestamp: new Date().toISOString(),
+        },
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
     let snapshot = clientSnapshot;
     if (!snapshot || typeof snapshot !== "object" || (!snapshot.surveys && !snapshot.hospital_accounts)) {
       snapshot = await fetchFullDatabaseSnapshot();

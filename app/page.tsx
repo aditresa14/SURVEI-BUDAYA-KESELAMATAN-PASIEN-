@@ -8,7 +8,7 @@ import Dashboard from '../components/Dashboard';
 import { getWallpaper, getCachedWallpaperSync, getCachedWallpaperAsync, WallpaperData } from '../lib/wallpaper';
 import { getLogo, getCachedLogoSync, getCachedLogoAsync, LogoData } from '../lib/logo';
 import { getHeaderImage, getCachedHeaderImageSync, getCachedHeaderImageAsync, HeaderImageData } from '../lib/headerBanner';
-import { getSurveys, getHospitalAccounts } from '../lib/db';
+import { getHospitalAccounts } from '../lib/db';
 
 export default function Home() {
   const [screen, setScreen] = useState<'welcome' | 'login' | 'register' | 'dashboard'>('welcome');
@@ -63,9 +63,8 @@ export default function Home() {
       .then(freshHeader => { if (freshHeader) setActiveHeaderImage(freshHeader); })
       .catch(() => null);
 
-    // 4. Defer heavy background data warmup slightly (350ms) so Welcome Screen visual assets get 100% network priority first
+    // 4. Warm up hospital accounts list slightly deferred (350ms); never pre-download survey data before login
     const warmupTimer = setTimeout(() => {
-      getSurveys().catch(() => null);
       getHospitalAccounts().catch(() => null);
     }, 350);
 

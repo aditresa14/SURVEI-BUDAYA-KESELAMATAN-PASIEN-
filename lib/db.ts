@@ -312,6 +312,20 @@ export function isHospitalMatch(
     return true;
   }
 
+  // Smart conflict guard: if BOTH the survey and target have explicit canonical account IDs
+  // (e.g. "rs-<timestamp>" or UUID) and they belong to different registered hospitals, do NOT
+  // allow fuzzy/substring name matching to bleed across similarly-named hospitals (e.g. "RS Sehat" vs "RS Sehat Abadi").
+  // Legacy surveys without a canonical hospital_id remain 100% unaffected and still match by name below.
+  const isCanonicalAccountId = (val: string): boolean =>
+    Boolean(val) && ((val.startsWith('rs') && /\d{8,}/.test(val)) || /^[0-9a-f]{32}$/.test(val));
+  if (
+    isCanonicalAccountId(sHospId) &&
+    isCanonicalAccountId(normTargetId) &&
+    sHospId !== normTargetId
+  ) {
+    return false;
+  }
+
   // 4. Normalized Hospital Name match (handles "RSUD AL MULK", "RSUD AL-MULK", "RSUD AL-MULK PALEMBANG")
   if (normTargetName) {
     if (sName === normTargetName || sHospName === normTargetName || sUser === normTargetName) {
@@ -865,7 +879,10 @@ export async function sendSystemEmail(to: string, subject: string, body: string,
         const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
         await fetch(`${baseUrl}/api/send-email`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-ahrq-mail-client': 'system'
+          },
           body: JSON.stringify({ to, subject, body })
         });
       } catch (e) {
@@ -4100,7 +4117,10 @@ export function triggerGdriveRealtimeSync() {
     try {
       await fetch("/api/backup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-ahrq-backup-client": "realtime-sync"
+        },
         body: JSON.stringify({ action: "realtime_sync" })
       });
     } catch (err) {

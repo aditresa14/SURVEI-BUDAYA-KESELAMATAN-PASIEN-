@@ -23,7 +23,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   getHospitalAccounts, 
   getCachedAccountsSync,
-  getSurveys,
   updateLastLogin, 
   requestHospitalPasswordReset, 
   verifyResetTokenAndResetPassword 
@@ -164,7 +163,6 @@ export default function LoginScreen({
   };
 
   useEffect(() => {
-    getSurveys().catch(() => null);
     const loadHospitals = async () => {
       try {
         const data = await getHospitalAccounts();

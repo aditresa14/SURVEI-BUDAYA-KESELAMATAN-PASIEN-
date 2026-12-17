@@ -381,7 +381,9 @@ export default function PengaturanTab({
   const fetchBackupStats = async () => {
     setIsFetchingBackupStats(true);
     try {
-      const res = await fetch('/api/backup?getBackupStatus=true');
+      const res = await fetch('/api/backup?getBackupStatus=true', {
+        headers: { 'x-ahrq-backup-client': 'admin-panel' }
+      });
       if (res.ok) {
         const json = await res.json();
         setBackupStats(json);
@@ -409,7 +411,9 @@ export default function PengaturanTab({
     setIsSyncingGdrive(true);
     setGdriveSyncMsg("");
     try {
-      const res = await fetch('/api/backup?syncGdriveNow=true');
+      const res = await fetch('/api/backup?syncGdriveNow=true', {
+        headers: { 'x-ahrq-backup-client': 'admin-panel' }
+      });
       const data = await res.json();
       if (res.ok && data.success) {
         // If snapshot is provided, auto-save / download into user's environment
@@ -444,7 +448,9 @@ export default function PengaturanTab({
   const handleDownloadBackup = async () => {
     try {
       showToast("⏳ Menyiapkan berkas cadangan database...", "success");
-      const res = await fetch('/api/backup?exportAll=true');
+      const res = await fetch('/api/backup?exportAll=true', {
+        headers: { 'x-ahrq-backup-client': 'admin-panel' }
+      });
       if (!res.ok) throw new Error("Gagal mengunduh cadangan");
       const data = await res.json();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -481,7 +487,10 @@ export default function PengaturanTab({
 
       const res = await fetch('/api/backup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ahrq-backup-client': 'admin-panel'
+        },
         body: JSON.stringify({ action: 'restore', payload })
       });
 

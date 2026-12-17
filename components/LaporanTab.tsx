@@ -53,7 +53,7 @@ import {
 } from 'recharts';
 import { computeDimensionScores, DIMENSI_INFO, DIMENSI_ITEMS, scoreToPercent, parseValidLikertAnswer, classifyLikertAnswer } from '../lib/scoring';
 import { getPengesahanConfig,
-  getPengesahanConfigSync, PengesahanConfig, isSurveyResponse, isHospitalMatch } from '../lib/db';
+  getPengesahanConfigSync, PengesahanConfig, isSurveyResponse, isHospitalMatch, matchesBenchmarkParty } from '../lib/db';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas-pro';
 import { COVER_REPORT_BG } from '../lib/coverImageBg';
@@ -325,16 +325,40 @@ export default function LaporanTab({
     }
   }, []);
 
-  // SECURE REALTIME BENCHMARK FETCHING
+  // SECURE REALTIME BENCHMARK FETCHING (only fetches target surveys once approved or when Admin)
   React.useEffect(() => {
     if (selectedBenchmarkId === 'none') {
       setTargetHospitalSurveys([]);
       return;
     }
 
+    const targetAcc = accounts.find(
+      a => a.id === selectedBenchmarkId || a.username === selectedBenchmarkId || a.namaRs === selectedBenchmarkId
+    );
+    const myIds = [hospitalId, identifier, namaRs];
+    const targetIds = targetAcc
+      ? [targetAcc.id, targetAcc.username, targetAcc.namaRs]
+      : [selectedBenchmarkId];
+
+    const matchingReqs = (requests || []).filter(
+      r =>
+        matchesBenchmarkParty(r.requester_id, r.requester_name, myIds) &&
+        matchesBenchmarkParty(r.target_id, r.target_name, targetIds)
+    );
+    const latestReq = [...matchingReqs].sort(
+      (a, b) =>
+        new Date(b.updated_at || b.created_at).getTime() -
+        new Date(a.updated_at || a.created_at).getTime()
+    )[0];
+
+    const hasAccess = role === 'admin' || latestReq?.status === 'approved';
+    if (!hasAccess) {
+      setTargetHospitalSurveys([]);
+      return;
+    }
+
     let isMounted = true;
-    const requesterId = hospitalId || identifier;
-    const targetId = selectedBenchmarkId;
+    const targetId = targetAcc?.id || targetAcc?.username || selectedBenchmarkId;
 
     const fetchTargetData = async () => {
       try {
@@ -357,7 +381,7 @@ export default function LaporanTab({
     return () => {
       isMounted = false;
     };
-  }, [selectedBenchmarkId, hospitalId, identifier]);
+  }, [selectedBenchmarkId, hospitalId, identifier, namaRs, role, accounts, requests]);
 
   // Filter valid surveys for current hospital (or selected if admin)
   const validSurveys = useMemo(() => {
@@ -1712,13 +1736,21 @@ export default function LaporanTab({
     }
   }, [hospitalId, identifier, namaRs, selectedBenchmarkId, selectedBenchmarkHospital]);
 
-  // Request status for selected hospital
+  // Request status for selected hospital (matches id, username, or namaRs and picks the newest request)
   const currentRequestForSelectedHospital = useMemo(() => {
     if (!selectedBenchmarkHospital) return null;
-    return requests.find(r =>
-      (r.requester_id === hospitalId || r.requester_id === identifier || (r.requester_name || '').toLowerCase() === (namaRs || '').toLowerCase()) &&
-      (r.target_id === selectedBenchmarkHospital.id || (r.target_name || '').toLowerCase() === (selectedBenchmarkHospital.namaRs || '').toLowerCase())
+    const myIds = [hospitalId, identifier, namaRs];
+    const targetIds = [selectedBenchmarkHospital.id, selectedBenchmarkHospital.username, selectedBenchmarkHospital.namaRs];
+    const matching = requests.filter(r =>
+      matchesBenchmarkParty(r.requester_id, r.requester_name, myIds) &&
+      matchesBenchmarkParty(r.target_id, r.target_name, targetIds)
     );
+    if (matching.length === 0) return null;
+    return [...matching].sort(
+      (a, b) =>
+        new Date(b.updated_at || b.created_at).getTime() -
+        new Date(a.updated_at || a.created_at).getTime()
+    )[0];
   }, [requests, selectedBenchmarkHospital, hospitalId, identifier, namaRs]);
 
   const benchmarkData = useMemo(() => {
@@ -2031,11 +2063,20 @@ export default function LaporanTab({
             >
               <option value="none">Benchmark RS</option>
               {selectableBenchmarkHospitals.map(rs => {
-                const isApproved = role === 'admin' || requests.some(r =>
-                  (r.requester_id === hospitalId || r.requester_id === identifier || (r.requester_name || '').toLowerCase() === (namaRs || '').toLowerCase()) &&
-                  (r.target_id === rs.id || (r.target_name || '').toLowerCase() === (rs.namaRs || '').toLowerCase()) &&
-                  r.status === 'approved'
-                );
+                const myIds = [hospitalId, identifier, namaRs];
+                const rsIds = [rs.id, rs.username, rs.namaRs];
+                const latestRsReq = [...requests]
+                  .filter(
+                    r =>
+                      matchesBenchmarkParty(r.requester_id, r.requester_name, myIds) &&
+                      matchesBenchmarkParty(r.target_id, r.target_name, rsIds)
+                  )
+                  .sort(
+                    (a, b) =>
+                      new Date(b.updated_at || b.created_at).getTime() -
+                      new Date(a.updated_at || a.created_at).getTime()
+                  )[0];
+                const isApproved = role === 'admin' || latestRsReq?.status === 'approved';
                 return (
                   <option key={rs.id} value={rs.id}>
                     {rs.namaRs} {isApproved ? '✓' : ''}

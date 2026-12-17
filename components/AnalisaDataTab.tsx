@@ -2,7 +2,7 @@
 import React, { useState, useMemo, useEffect, Fragment, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import CountUp from './CountUp';
-import { HospitalAccount, BenchmarkRequest, createBenchmarkRequest, getSurveys, isSurveyResponse, getSupabaseClient } from '../lib/db';
+import { HospitalAccount, BenchmarkRequest, createBenchmarkRequest, getSurveys, isSurveyResponse, getSupabaseClient, invalidateSurveysCache, matchesBenchmarkParty } from '../lib/db';
 import { 
   Building, 
   Building2,
@@ -388,14 +388,22 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
     return accounts.find(a => a.id === selectedBenchmarkHospitalId || a.username === selectedBenchmarkHospitalId || a.namaRs === selectedBenchmarkHospitalId);
   }, [accounts, selectedBenchmarkHospitalId]);
 
-  // Request status for selected hospital
+  // Request status for selected hospital (matches id, username, or namaRs and picks the newest request)
   const currentRequestForSelectedHospital = useMemo(() => {
     if (!selectedTargetHospital) return null;
-    return requests.find(r => 
-      (r.requester_id === hospitalId || r.requester_name.toLowerCase() === namaRs.toLowerCase()) &&
-      (r.target_id === selectedTargetHospital.id || r.target_name.toLowerCase() === selectedTargetHospital.namaRs.toLowerCase())
+    const myIds = [hospitalId, identifier, namaRs];
+    const targetIds = [selectedTargetHospital.id, selectedTargetHospital.username, selectedTargetHospital.namaRs];
+    const matching = requests.filter(r =>
+      matchesBenchmarkParty(r.requester_id, r.requester_name, myIds) &&
+      matchesBenchmarkParty(r.target_id, r.target_name, targetIds)
     );
-  }, [requests, selectedTargetHospital, hospitalId, namaRs]);
+    if (matching.length === 0) return null;
+    return [...matching].sort(
+      (a, b) =>
+        new Date(b.updated_at || b.created_at).getTime() -
+        new Date(a.updated_at || a.created_at).getTime()
+    )[0];
+  }, [requests, selectedTargetHospital, hospitalId, identifier, namaRs]);
 
   const isSelectedTargetApproved = useMemo(() => {
     if (selectedBenchmarkHospitalId === 'default') return true;
@@ -417,22 +425,24 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
       const targetId = selectedTargetHospital.id || selectedTargetHospital.username;
 
       const fetchTargetSurveys = () => {
+        setIsLoadingTargetSurveys(true);
         getSurveys(targetId)
           .then(res => {
             if (!isMounted) return;
-            const valid = (res || []).filter(s => s && s.id && s.id !== 'MASTER_BENCHMARK' && !s.id.startsWith('LINK_CONFIG_') && !('token' in ((s.dimensiScores as any) || {})));
+            const valid = (res || []).filter(s => s && isSurveyResponse(s) && s.id !== 'MASTER_BENCHMARK' && !s.id.startsWith('LINK_CONFIG_') && !('token' in ((s.dimensiScores as any) || {})));
             setTargetHospitalSurveys(valid);
           })
           .catch(err => {
             if (!isMounted) return;
             console.warn("Failed to fetch target hospital surveys:", err);
             setTargetHospitalSurveys([]);
+          })
+          .finally(() => {
+            if (isMounted) setIsLoadingTargetSurveys(false);
           });
       };
 
-      setIsLoadingTargetSurveys(true);
       fetchTargetSurveys();
-      setIsLoadingTargetSurveys(false);
 
       // Supabase realtime channel subscription if connected (event-driven, no egress-wasting interval polling)
       const supabase = getSupabaseClient();
@@ -441,6 +451,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
         channel = supabase
           .channel(`public:ahrq_surveys:${targetId}`)
           .on('postgres_changes', { event: '*', schema: 'public', table: 'ahrq_surveys' }, () => {
+            invalidateSurveysCache(targetId);
             fetchTargetSurveys();
           })
           .subscribe();
@@ -3890,7 +3901,7 @@ export default function AnalisaDataTab({ surveys, role, identifier, namaRs, hosp
                             className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-xs shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                           >
                             <Handshake className="w-4 h-4" />
-                            <span>{currentRequestForSelectedHospital?.status === 'rejected' ? 'Kirim Ulang Permintaan' : 'Kirim Permintaan Benchmark'}</span>
+                            <span>{(currentRequestForSelectedHospital?.status === 'rejected' || currentRequestForSelectedHospital?.status === 'revoked') ? 'Kirim Ulang Permintaan' : 'Kirim Permintaan Benchmark'}</span>
                           </button>
                         )}
                       </div>

@@ -1176,6 +1176,24 @@ export async function deleteHospitalAccountPermanently(id: string, performedBy: 
         );
       }
       await Promise.allSettled(deleteTasks);
+
+      // Also clean up any fallback benchmark requests stored in MASTER_BENCHMARK_REQUESTS
+      try {
+        const masterRead = await readMasterBenchmarkRequests(supabase);
+        if (masterRead.ok && masterRead.requests.length > 0) {
+          const idsToRemove = [id, rsUsername, rsName];
+          const remaining = masterRead.requests.filter(
+            r =>
+              !matchesBenchmarkParty(r.requester_id, r.requester_name, idsToRemove) &&
+              !matchesBenchmarkParty(r.target_id, r.target_name, idsToRemove)
+          );
+          if (remaining.length !== masterRead.requests.length) {
+            await writeMasterBenchmarkRequests(supabase, remaining);
+          }
+        }
+      } catch (masterDelErr) {
+        console.warn("Cleanup MASTER_BENCHMARK_REQUESTS skipped:", masterDelErr);
+      }
     } catch (e) {
       console.error("Error permanently deleting hospital account from Supabase:", e);
     }
@@ -2342,33 +2360,280 @@ export interface BenchmarkAuditLog {
 const LOCAL_BENCHMARK_REQUESTS_KEY = 'ahrq_benchmark_requests_v1';
 const LOCAL_BENCHMARK_AUDIT_LOGS_KEY = 'ahrq_benchmark_audit_logs_v1';
 
-export async function getRawBenchmarkAuditLogsInternal(hospitalId?: string): Promise<BenchmarkAuditLog[]> {
+function buildNormalizedIdSet(primary?: string, extras?: Array<string | undefined | null>): Set<string> {
+  const set = new Set<string>();
+  const add = (val?: string | null) => {
+    if (!val) return;
+    const cleaned = String(val).trim().toLowerCase();
+    if (cleaned && cleaned !== 'admin') {
+      set.add(cleaned);
+    }
+  };
+  add(primary);
+  if (Array.isArray(extras)) {
+    for (const v of extras) add(v);
+  }
+  return set;
+}
+
+export function matchesBenchmarkParty(
+  partyId: string | undefined,
+  partyName: string | undefined,
+  identifiers: Array<string | undefined | null>
+): boolean {
+  const idSet = buildNormalizedIdSet(undefined, identifiers);
+  if (idSet.size === 0) return false;
+  const pid = (partyId || '').trim().toLowerCase();
+  const pname = (partyName || '').trim().toLowerCase();
+  if (pid && idSet.has(pid)) return true;
+  if (pname && idSet.has(pname)) return true;
+  return false;
+}
+
+function normalizeBenchmarkStatus(raw?: any): BenchmarkRequest['status'] {
+  const s = String(raw || 'pending').trim().toLowerCase();
+  if (s === 'approved' || s === 'disetujui') return 'approved';
+  if (s === 'rejected' || s === 'ditolak') return 'rejected';
+  if (s === 'revoked' || s === 'dicabut') return 'revoked';
+  return 'pending';
+}
+
+function mapToBenchmarkRequest(row: any): BenchmarkRequest {
+  const createdAt = row?.created_at || new Date().toISOString();
+  const parsedDate = new Date(createdAt);
+  const fallbackYear = Number.isNaN(parsedDate.getTime())
+    ? String(new Date().getFullYear())
+    : String(parsedDate.getFullYear());
+
+  return {
+    id: String(row?.id || ''),
+    requester_id: String(row?.requester_id || ''),
+    requester_name: String(row?.requester_name || ''),
+    requester_email: row?.requester_email || '',
+    target_id: String(row?.target_id || ''),
+    target_name: String(row?.target_name || ''),
+    target_email: row?.target_email || '',
+    status: normalizeBenchmarkStatus(row?.status),
+    requested_year: String(row?.requested_year || row?.requestedYear || fallbackYear),
+    notes: row?.notes ?? row?.reason ?? row?.rejection_reason ?? '',
+    created_at: createdAt,
+    updated_at: row?.updated_at || createdAt,
+    decided_at: row?.decided_at || row?.approved_at || undefined,
+    decided_by: row?.decided_by || undefined,
+    expires_at: row?.expires_at || '1 Tahun (365 Hari)',
+    data_type: row?.data_type || 'Kuesioner Budaya Keselamatan Pasien AHRQ SOPS® v2.0 (10 Dimensi)'
+  };
+}
+
+function mapToBenchmarkAuditLog(row: any): BenchmarkAuditLog {
+  return {
+    id: String(row?.id || ''),
+    requester_id: String(row?.requester_id || ''),
+    requester_name: String(row?.requester_name || ''),
+    target_id: String(row?.target_id || ''),
+    target_name: String(row?.target_name || ''),
+    action: (row?.action || 'created') as BenchmarkAuditLog['action'],
+    action_label: String(row?.action_label || ''),
+    timestamp: row?.timestamp || row?.created_at || new Date().toISOString(),
+    performed_by: String(row?.performed_by || ''),
+    notes: row?.notes ?? row?.reason ?? ''
+  };
+}
+
+function extractMissingColumnFromError(error: any): string | null {
+  const msg = String(error?.message || '');
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch && pgrstMatch[1]) return pgrstMatch[1];
+  const pgMatch = msg.match(/column\s+"([^"]+)"\s+of\s+relation/i);
+  if (pgMatch && pgMatch[1]) return pgMatch[1];
+  const pgGeneric = msg.match(/column\s+([a-zA-Z0-9_]+)\s+does not exist/i);
+  if (pgGeneric && pgGeneric[1]) return pgGeneric[1];
+  return null;
+}
+
+const CORE_BENCHMARK_REQ_COLS = new Set([
+  'id',
+  'requester_id',
+  'requester_name',
+  'target_id',
+  'target_name',
+  'status'
+]);
+
+const CORE_BENCHMARK_LOG_COLS = new Set([
+  'id',
+  'requester_id',
+  'requester_name',
+  'target_id',
+  'target_name',
+  'action',
+  'action_label'
+]);
+
+async function insertRowWithSchemaAdapt(
+  supabase: any,
+  table: 'benchmark_requests' | 'benchmark_audit_logs',
+  payload: Record<string, any>
+): Promise<{ ok: boolean; error?: any }> {
+  const coreCols = table === 'benchmark_requests' ? CORE_BENCHMARK_REQ_COLS : CORE_BENCHMARK_LOG_COLS;
+  const working: Record<string, any> = { ...payload };
+  const stripped = new Set<string>();
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { error } = await supabase.from(table).insert([working]);
+    if (!error) return { ok: true };
+
+    const missingCol = extractMissingColumnFromError(error);
+    if (!missingCol || coreCols.has(missingCol) || stripped.has(missingCol)) {
+      return { ok: false, error };
+    }
+
+    stripped.add(missingCol);
+    // Remap common column aliases when table uses legacy schema naming
+    if (missingCol === 'notes' && !stripped.has('reason') && !('reason' in working) && working.notes !== undefined) {
+      working.reason = working.notes;
+    }
+    if (missingCol === 'decided_at' && !stripped.has('approved_at') && !('approved_at' in working) && working.decided_at !== undefined) {
+      working.approved_at = working.decided_at;
+    }
+    delete working[missingCol];
+  }
+
+  return { ok: false, error: new Error(`Melebihi batas adaptasi skema untuk tabel ${table}`) };
+}
+
+async function updateBenchmarkRequestRowWithSchemaAdapt(
+  supabase: any,
+  requestId: string,
+  payload: Record<string, any>
+): Promise<{ ok: boolean; updatedRow: boolean; error?: any }> {
+  const working: Record<string, any> = { ...payload };
+  const stripped = new Set<string>();
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { data, error } = await supabase
+      .from('benchmark_requests')
+      .update(working)
+      .eq('id', requestId)
+      .select('id');
+
+    if (!error) {
+      return { ok: true, updatedRow: Array.isArray(data) && data.length > 0 };
+    }
+
+    const missingCol = extractMissingColumnFromError(error);
+    if (!missingCol || missingCol === 'status' || stripped.has(missingCol)) {
+      return { ok: false, updatedRow: false, error };
+    }
+
+    stripped.add(missingCol);
+    if (missingCol === 'notes' && !stripped.has('reason') && !('reason' in working) && working.notes !== undefined) {
+      working.reason = working.notes;
+    }
+    if (missingCol === 'decided_at' && !stripped.has('approved_at') && !('approved_at' in working) && working.decided_at !== undefined) {
+      working.approved_at = working.decided_at;
+    }
+    delete working[missingCol];
+  }
+
+  return { ok: false, updatedRow: false, error: new Error('Melebihi batas adaptasi skema update benchmark_requests') };
+}
+
+async function readMasterBenchmarkRequests(supabase: any): Promise<{ ok: boolean; requests: BenchmarkRequest[]; error?: any }> {
+  const { data: configRow, error } = await supabase
+    .from('ahrq_surveys')
+    .select('dimensi_scores')
+    .eq('id', 'MASTER_BENCHMARK_REQUESTS')
+    .maybeSingle();
+
+  if (error) {
+    return { ok: false, requests: [], error };
+  }
+  const rawList = configRow?.dimensi_scores && Array.isArray((configRow.dimensi_scores as any).requests)
+    ? (configRow.dimensi_scores as any).requests
+    : [];
+  return {
+    ok: true,
+    requests: rawList.filter((r: any) => r && r.id).map(mapToBenchmarkRequest)
+  };
+}
+
+async function writeMasterBenchmarkRequests(supabase: any, requests: BenchmarkRequest[]): Promise<{ ok: boolean; error?: any }> {
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('ahrq_surveys').upsert({
+    id: 'MASTER_BENCHMARK_REQUESTS',
+    nama_rs: '_MASTER_CONFIG_',
+    unit_kerja: 'BENCHMARK_REQUESTS',
+    jumlah_responden: requests.length,
+    tanggal_input: now,
+    dimensi_scores: { requests }
+  });
+  return { ok: !error, error };
+}
+
+async function readMasterBenchmarkAuditLogs(supabase: any): Promise<{ ok: boolean; logs: BenchmarkAuditLog[]; error?: any }> {
+  const { data: configRow, error } = await supabase
+    .from('ahrq_surveys')
+    .select('dimensi_scores')
+    .eq('id', 'MASTER_BENCHMARK_AUDIT_LOGS')
+    .maybeSingle();
+
+  if (error) {
+    return { ok: false, logs: [], error };
+  }
+  const rawList = configRow?.dimensi_scores && Array.isArray((configRow.dimensi_scores as any).logs)
+    ? (configRow.dimensi_scores as any).logs
+    : [];
+  return {
+    ok: true,
+    logs: rawList.filter((l: any) => l && l.id).map(mapToBenchmarkAuditLog)
+  };
+}
+
+async function writeMasterBenchmarkAuditLogs(supabase: any, logs: BenchmarkAuditLog[]): Promise<{ ok: boolean; error?: any }> {
+  const now = new Date().toISOString();
+  const { error } = await supabase.from('ahrq_surveys').upsert({
+    id: 'MASTER_BENCHMARK_AUDIT_LOGS',
+    nama_rs: '_MASTER_CONFIG_',
+    unit_kerja: 'BENCHMARK_AUDIT_LOGS',
+    jumlah_responden: logs.length,
+    tanggal_input: now,
+    dimensi_scores: { logs: logs.slice(0, 200) }
+  });
+  return { ok: !error, error };
+}
+
+export async function getRawBenchmarkAuditLogsInternal(_hospitalId?: string): Promise<BenchmarkAuditLog[]> {
   const supabase = getSupabaseClient();
-  let logs: BenchmarkAuditLog[] = [];
+  let supabaseReachable = false;
+  const mergedMap = new Map<string, BenchmarkAuditLog>();
 
   if (supabase) {
     try {
-      let query = supabase
-        .from('benchmark_audit_logs')
-        .select('id, request_id, requester_id, requester_name, target_id, target_name, action, action_label, performed_by, timestamp, reason')
-        .order('timestamp', { ascending: false });
+      const [tableRes, masterRes] = await Promise.all([
+        supabase
+          .from('benchmark_audit_logs')
+          .select('*')
+          .order('timestamp', { ascending: false })
+          .limit(100),
+        readMasterBenchmarkAuditLogs(supabase)
+      ]);
 
-      if (hospitalId && hospitalId !== 'admin') {
-        query = query.or(`requester_id.eq.${hospitalId},target_id.eq.${hospitalId},requester_name.ilike.${hospitalId},target_name.ilike.${hospitalId}`);
+      if (!tableRes.error && Array.isArray(tableRes.data)) {
+        supabaseReachable = true;
+        for (const row of tableRes.data) {
+          if (!row?.id) continue;
+          mergedMap.set(String(row.id), mapToBenchmarkAuditLog(row));
+        }
       }
 
-      const { data, error } = await query.limit(50);
-
-      if (!error && data) {
-        logs = data as BenchmarkAuditLog[];
-      } else if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        const { data: configRow } = await supabase
-          .from('ahrq_surveys')
-          .select('dimensi_scores')
-          .eq('id', 'MASTER_BENCHMARK_AUDIT_LOGS')
-          .single();
-        if (configRow && configRow.dimensi_scores && Array.isArray((configRow.dimensi_scores as any).logs)) {
-          logs = (configRow.dimensi_scores as any).logs;
+      if (masterRes.ok) {
+        supabaseReachable = true;
+        for (const log of masterRes.logs) {
+          if (!log.id) continue;
+          if (!mergedMap.has(log.id)) {
+            mergedMap.set(log.id, log);
+          }
         }
       }
     } catch (e) {
@@ -2376,34 +2641,51 @@ export async function getRawBenchmarkAuditLogsInternal(hospitalId?: string): Pro
     }
   }
 
-  if (logs.length === 0 && typeof window !== 'undefined') {
+  if (supabaseReachable) {
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(LOCAL_BENCHMARK_AUDIT_LOGS_KEY, JSON.stringify(merged));
+      } catch {}
+    }
+    return merged;
+  }
+
+  if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_BENCHMARK_AUDIT_LOGS_KEY);
       if (stored) {
-        logs = JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          return parsed.map(mapToBenchmarkAuditLog);
+        }
       }
     } catch (err) {
       console.warn("Failed reading benchmark_audit_logs from localStorage:", err);
     }
   }
 
-  return logs;
+  return [];
 }
 
-export async function getBenchmarkAuditLogs(hospitalId?: string): Promise<BenchmarkAuditLog[]> {
+export async function getBenchmarkAuditLogs(
+  hospitalId?: string,
+  extraIdentifiers?: Array<string | undefined | null>
+): Promise<BenchmarkAuditLog[]> {
   // PRIVACY MANDATE: Admin Utama ('admin') or unauthenticated calls MUST NOT access inter-hospital benchmark logs!
   if (!hospitalId || hospitalId === 'admin') {
     return [];
   }
 
+  const identifiers = [hospitalId, ...(extraIdentifiers || [])];
   const logs = await getRawBenchmarkAuditLogsInternal(hospitalId);
 
   // Strict hospital privacy filter: only logs involving this hospital
-  return logs.filter(l => 
-    l.requester_id === hospitalId || 
-    l.target_id === hospitalId ||
-    l.requester_name.toLowerCase() === hospitalId.toLowerCase() ||
-    l.target_name.toLowerCase() === hospitalId.toLowerCase()
+  return logs.filter(l =>
+    matchesBenchmarkParty(l.requester_id, l.requester_name, identifiers) ||
+    matchesBenchmarkParty(l.target_id, l.target_name, identifiers)
   );
 }
 
@@ -2417,21 +2699,12 @@ export async function addBenchmarkAuditLog(logData: Omit<BenchmarkAuditLog, 'id'
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
-      const { error } = await supabase
-        .from('benchmark_audit_logs')
-        .insert([newLog]);
-
-      if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        const currentLogs = await getRawBenchmarkAuditLogsInternal();
-        const updated = [newLog, ...currentLogs];
-        await supabase.from('ahrq_surveys').upsert({
-          id: 'MASTER_BENCHMARK_AUDIT_LOGS',
-          nama_rs: '_MASTER_CONFIG_',
-          unit_kerja: 'BENCHMARK_AUDIT_LOGS',
-          jumlah_responden: updated.length,
-          tanggal_input: new Date().toISOString(),
-          dimensi_scores: { logs: updated }
-        });
+      const tableInsert = await insertRowWithSchemaAdapt(supabase, 'benchmark_audit_logs', newLog);
+      if (!tableInsert.ok) {
+        const masterRes = await readMasterBenchmarkAuditLogs(supabase);
+        const currentLogs = masterRes.ok ? masterRes.logs : [];
+        const updated = [newLog, ...currentLogs.filter(l => l.id !== newLog.id)];
+        await writeMasterBenchmarkAuditLogs(supabase, updated);
       }
     } catch (e) {
       console.warn("Error inserting benchmark_audit_log to Supabase:", e);
@@ -2440,8 +2713,9 @@ export async function addBenchmarkAuditLog(logData: Omit<BenchmarkAuditLog, 'id'
 
   if (typeof window !== 'undefined') {
     try {
-      const currentLogs = await getRawBenchmarkAuditLogsInternal();
-      const updated = [newLog, ...currentLogs.filter(l => l.id !== newLog.id)];
+      const stored = localStorage.getItem(LOCAL_BENCHMARK_AUDIT_LOGS_KEY);
+      const currentLogs: BenchmarkAuditLog[] = stored ? JSON.parse(stored) : [];
+      const updated = [newLog, ...currentLogs.filter(l => l.id !== newLog.id)].slice(0, 200);
       localStorage.setItem(LOCAL_BENCHMARK_AUDIT_LOGS_KEY, JSON.stringify(updated));
     } catch (err) {
       console.warn("Error saving benchmark_audit_log to localStorage:", err);
@@ -2451,33 +2725,48 @@ export async function addBenchmarkAuditLog(logData: Omit<BenchmarkAuditLog, 'id'
   return newLog;
 }
 
-export async function getRawBenchmarkRequestsInternal(hospitalId?: string): Promise<BenchmarkRequest[]> {
+export async function getRawBenchmarkRequestsInternal(_hospitalId?: string): Promise<BenchmarkRequest[]> {
   const supabase = getSupabaseClient();
-  let items: BenchmarkRequest[] = [];
+  let supabaseReachable = false;
+  const mergedMap = new Map<string, BenchmarkRequest>();
 
   if (supabase) {
     try {
-      let query = supabase
-        .from('benchmark_requests')
-        .select('id, requester_id, requester_name, requester_email, requester_phone, target_id, target_name, target_email, target_phone, data_type, expires_at, status, reason, created_at, updated_at, rejection_reason, approved_at')
-        .order('created_at', { ascending: false });
+      // Read BOTH dedicated table and fallback store in parallel to eliminate split-brain completely
+      const [tableRes, masterRes] = await Promise.all([
+        supabase
+          .from('benchmark_requests')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200),
+        readMasterBenchmarkRequests(supabase)
+      ]);
 
-      if (hospitalId && hospitalId !== 'admin') {
-        query = query.or(`requester_id.eq.${hospitalId},target_id.eq.${hospitalId},requester_name.ilike.${hospitalId},target_name.ilike.${hospitalId}`);
+      const upsertIntoMap = (req: BenchmarkRequest) => {
+        if (!req.id) return;
+        const existing = mergedMap.get(req.id);
+        if (!existing) {
+          mergedMap.set(req.id, req);
+          return;
+        }
+        const existingTs = new Date(existing.updated_at || existing.created_at).getTime() || 0;
+        const incomingTs = new Date(req.updated_at || req.created_at).getTime() || 0;
+        if (incomingTs > existingTs) {
+          mergedMap.set(req.id, req);
+        }
+      };
+
+      if (!tableRes.error && Array.isArray(tableRes.data)) {
+        supabaseReachable = true;
+        for (const row of tableRes.data) {
+          if (row?.id) upsertIntoMap(mapToBenchmarkRequest(row));
+        }
       }
 
-      const { data, error } = await query.limit(100);
-
-      if (!error && data) {
-        items = data as BenchmarkRequest[];
-      } else if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        const { data: configRow } = await supabase
-          .from('ahrq_surveys')
-          .select('dimensi_scores')
-          .eq('id', 'MASTER_BENCHMARK_REQUESTS')
-          .single();
-        if (configRow && configRow.dimensi_scores && Array.isArray((configRow.dimensi_scores as any).requests)) {
-          items = (configRow.dimensi_scores as any).requests;
+      if (masterRes.ok) {
+        supabaseReachable = true;
+        for (const req of masterRes.requests) {
+          upsertIntoMap(req);
         }
       }
     } catch (e) {
@@ -2485,105 +2774,135 @@ export async function getRawBenchmarkRequestsInternal(hospitalId?: string): Prom
     }
   }
 
-  if (items.length === 0 && typeof window !== 'undefined') {
+  if (supabaseReachable) {
+    const merged = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(LOCAL_BENCHMARK_REQUESTS_KEY, JSON.stringify(merged));
+      } catch {}
+    }
+    return merged;
+  }
+
+  // Offline fallback only when Supabase is unreachable
+  if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_BENCHMARK_REQUESTS_KEY);
       if (stored) {
-        items = JSON.parse(stored);
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          return parsed.map(mapToBenchmarkRequest);
+        }
       }
     } catch (err) {
       console.warn("Failed reading benchmark_requests from localStorage:", err);
     }
   }
 
-  return items;
+  return [];
 }
 
-export async function getBenchmarkRequests(hospitalId?: string): Promise<BenchmarkRequest[]> {
+export async function getBenchmarkRequests(
+  hospitalId?: string,
+  extraIdentifiers?: Array<string | undefined | null>
+): Promise<BenchmarkRequest[]> {
   // PRIVACY MANDATE: Admin Utama ('admin') or unauthenticated calls MUST NOT access inter-hospital benchmark requests!
   if (!hospitalId || hospitalId === 'admin') {
     return [];
   }
 
+  const identifiers = [hospitalId, ...(extraIdentifiers || [])];
   const items = await getRawBenchmarkRequestsInternal(hospitalId);
 
-  // Strict hospital privacy filter: only requests involving this hospital
-  return items.filter(r => 
-    r.requester_id === hospitalId || 
-    r.target_id === hospitalId ||
-    r.requester_name.toLowerCase() === hospitalId.toLowerCase() ||
-    r.target_name.toLowerCase() === hospitalId.toLowerCase()
+  // Strict hospital privacy filter: only requests involving this hospital (matches id, username, or namaRs)
+  return items.filter(r =>
+    matchesBenchmarkParty(r.requester_id, r.requester_name, identifiers) ||
+    matchesBenchmarkParty(r.target_id, r.target_name, identifiers)
   );
 }
 
 export async function createBenchmarkRequest(
   reqData: Omit<BenchmarkRequest, 'id' | 'created_at' | 'status'>
 ): Promise<BenchmarkRequest> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error("Koneksi Supabase belum terkonfigurasi. Permintaan benchmark tidak dapat dikirim.");
+  }
+
+  // Prevent duplicate active pending request for the same requester -> target pair
+  const existingAll = await getRawBenchmarkRequestsInternal();
+  const duplicatePending = existingAll.find(r =>
+    r.status === 'pending' &&
+    matchesBenchmarkParty(r.requester_id, r.requester_name, [reqData.requester_id, reqData.requester_name]) &&
+    matchesBenchmarkParty(r.target_id, r.target_name, [reqData.target_id, reqData.target_name])
+  );
+  if (duplicatePending) {
+    return duplicatePending;
+  }
+
+  const now = new Date().toISOString();
   const newReq: BenchmarkRequest = {
     ...reqData,
     id: `bm-req-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     status: 'pending',
     data_type: reqData.data_type || 'Kuesioner Budaya Keselamatan Pasien AHRQ SOPS® v2.0 (10 Dimensi)',
     expires_at: reqData.expires_at || '1 Tahun (365 Hari)',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
+    created_at: now,
+    updated_at: now
   };
 
-  const supabase = getSupabaseClient();
+  // 1. Try dedicated benchmark_requests table with automatic schema adaptation
+  const tableInsert = await insertRowWithSchemaAdapt(supabase, 'benchmark_requests', newReq);
 
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('benchmark_requests')
-        .insert([newReq]);
+  // 2. If table doesn't exist, schema mismatches, or RLS blocks it -> persist into ahrq_surveys master row
+  if (!tableInsert.ok) {
+    console.warn("benchmark_requests table insert fallback to MASTER_BENCHMARK_REQUESTS:", tableInsert.error);
+    const masterRead = await readMasterBenchmarkRequests(supabase);
+    const existingMaster = masterRead.ok ? masterRead.requests : [];
+    const updatedMaster = [newReq, ...existingMaster.filter(r => r.id !== newReq.id)];
+    const masterWrite = await writeMasterBenchmarkRequests(supabase, updatedMaster);
 
-      if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        // Fallback store into ahrq_surveys config row
-        const allCurrent = await getRawBenchmarkRequestsInternal();
-        const updated = [newReq, ...allCurrent.filter(r => r.id !== newReq.id)];
-        await supabase.from('ahrq_surveys').upsert({
-          id: 'MASTER_BENCHMARK_REQUESTS',
-          nama_rs: '_MASTER_CONFIG_',
-          unit_kerja: 'BENCHMARK_REQUESTS',
-          jumlah_responden: updated.length,
-          tanggal_input: new Date().toISOString(),
-          dimensi_scores: { requests: updated }
-        });
-      }
-    } catch (e) {
-      console.warn("Error inserting benchmark_request to Supabase:", e);
+    if (!masterWrite.ok) {
+      throw new Error(
+        `Gagal menyimpan permintaan benchmark ke database Supabase: ${masterWrite.error?.message || tableInsert.error?.message || 'Kesalahan koneksi'}`
+      );
     }
   }
 
-  // Always update localStorage fallback
+  // Update localStorage cache only AFTER server persistence succeeds
   if (typeof window !== 'undefined') {
     try {
-      const current = await getRawBenchmarkRequestsInternal();
-      const updated = [newReq, ...current.filter(r => r.id !== newReq.id)];
-      localStorage.setItem(LOCAL_BENCHMARK_REQUESTS_KEY, JSON.stringify(updated));
+      const updatedCache = [newReq, ...existingAll.filter(r => r.id !== newReq.id)];
+      localStorage.setItem(LOCAL_BENCHMARK_REQUESTS_KEY, JSON.stringify(updatedCache));
     } catch (err) {
       console.warn("Error saving benchmark_request to localStorage:", err);
     }
   }
 
-  // Write audit log
-  await addBenchmarkAuditLog({
-    requester_id: newReq.requester_id,
-    requester_name: newReq.requester_name,
-    target_id: newReq.target_id,
-    target_name: newReq.target_name,
-    action: 'created',
-    action_label: 'Permintaan Benchmark dibuat',
-    performed_by: newReq.requester_name,
-    notes: newReq.notes || 'Permintaan akses benchmark data baru dikirim'
-  });
+  // Write audit log (non-fatal)
+  try {
+    await addBenchmarkAuditLog({
+      requester_id: newReq.requester_id,
+      requester_name: newReq.requester_name,
+      target_id: newReq.target_id,
+      target_name: newReq.target_name,
+      action: 'created',
+      action_label: 'Permintaan Benchmark dibuat',
+      performed_by: newReq.requester_name,
+      notes: newReq.notes || 'Permintaan akses benchmark data baru dikirim'
+    });
+  } catch (logErr) {
+    console.warn("Failed recording benchmark audit log:", logErr);
+  }
 
-  // Trigger automated email notification simulation
+  // Trigger real email notification via sendSystemEmail (non-fatal)
   if (newReq.target_email) {
     await sendBenchmarkEmailNotification(
       newReq.target_email,
-      `Permintaan Benchmark Data dari Rumah Sakit ${newReq.requester_name}`,
-      `Rumah Sakit ${newReq.requester_name} telah mengirimkan permintaan benchmark data untuk tahun ${newReq.requested_year}. Silakan masuk ke aplikasi dan buka menu "Persetujuan Benchmark Data" untuk menyetujui atau menolak permintaan ini.`
+      `Permintaan Benchmark Data dari ${newReq.requester_name}`,
+      `Yth. Pimpinan / Penanggung Jawab ${newReq.target_name},\n\nRumah Sakit ${newReq.requester_name} telah mengirimkan permintaan izin benchmark data budaya keselamatan pasien untuk tahun ${newReq.requested_year}.\n\nSilakan masuk ke aplikasi Survei Budaya Keselamatan Pasien menggunakan akun rumah sakit Anda dan buka menu "Persetujuan Benchmark Data" untuk menyetujui atau menolak permintaan ini.`
     );
   }
 
@@ -2594,51 +2913,55 @@ export async function updateBenchmarkRequestStatus(
   requestId: string,
   status: 'approved' | 'rejected' | 'revoked',
   decidedBy: string,
-  notes?: string
+  notes?: string,
+  actionOverride?: 'reactivated'
 ): Promise<BenchmarkRequest | null> {
-  const now = new Date().toISOString();
-  let updatedReq: BenchmarkRequest | null = null;
-
-  const currentRequests = await getRawBenchmarkRequestsInternal();
-  const targetIndex = currentRequests.findIndex(r => r.id === requestId);
-  if (targetIndex !== -1) {
-    updatedReq = {
-      ...currentRequests[targetIndex],
-      status,
-      notes: notes !== undefined ? notes : currentRequests[targetIndex].notes,
-      decided_at: now,
-      decided_by: decidedBy,
-      updated_at: now
-    };
-    currentRequests[targetIndex] = updatedReq;
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error("Koneksi Supabase belum terkonfigurasi.");
   }
 
-  const supabase = getSupabaseClient();
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('benchmark_requests')
-        .update({
-          status,
-          notes,
-          decided_at: now,
-          decided_by: decidedBy,
-          updated_at: now
-        })
-        .eq('id', requestId);
+  const now = new Date().toISOString();
+  const currentRequests = await getRawBenchmarkRequestsInternal();
+  const targetIndex = currentRequests.findIndex(r => r.id === requestId);
+  if (targetIndex === -1) {
+    throw new Error("Data permintaan benchmark tidak ditemukan di database.");
+  }
 
-      if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        await supabase.from('ahrq_surveys').upsert({
-          id: 'MASTER_BENCHMARK_REQUESTS',
-          nama_rs: '_MASTER_CONFIG_',
-          unit_kerja: 'BENCHMARK_REQUESTS',
-          jumlah_responden: currentRequests.length,
-          tanggal_input: now,
-          dimensi_scores: { requests: currentRequests }
-        });
-      }
-    } catch (e) {
-      console.warn("Failed updating benchmark_request status in Supabase:", e);
+  const updatedReq: BenchmarkRequest = {
+    ...currentRequests[targetIndex],
+    status,
+    notes: notes !== undefined ? notes : currentRequests[targetIndex].notes,
+    decided_at: now,
+    decided_by: decidedBy,
+    updated_at: now
+  };
+  currentRequests[targetIndex] = updatedReq;
+
+  // 1. Update in benchmark_requests table if the row exists there
+  const tableUpdate = await updateBenchmarkRequestRowWithSchemaAdapt(supabase, requestId, {
+    status,
+    notes: updatedReq.notes,
+    decided_at: now,
+    decided_by: decidedBy,
+    updated_at: now
+  });
+
+  // 2. Check master fallback store: update there if row wasn't updated in table OR already existed in master store
+  const masterRead = await readMasterBenchmarkRequests(supabase);
+  const existsInMaster = masterRead.ok && masterRead.requests.some(r => r.id === requestId);
+
+  if (!tableUpdate.updatedRow || existsInMaster) {
+    const baseMaster = masterRead.ok ? masterRead.requests : [];
+    const nextMaster = existsInMaster
+      ? baseMaster.map(r => (r.id === requestId ? updatedReq : r))
+      : [updatedReq, ...baseMaster];
+    const masterWrite = await writeMasterBenchmarkRequests(supabase, nextMaster);
+
+    if (!masterWrite.ok && !tableUpdate.updatedRow) {
+      throw new Error(
+        `Gagal memperbarui status benchmark di database Supabase: ${masterWrite.error?.message || tableUpdate.error?.message || 'Kesalahan koneksi'}`
+      );
     }
   }
 
@@ -2650,67 +2973,79 @@ export async function updateBenchmarkRequestStatus(
     }
   }
 
-  if (updatedReq) {
-    const actionMap: Record<string, 'approved' | 'rejected' | 'revoked'> = {
-      approved: 'approved',
-      rejected: 'rejected',
-      revoked: 'revoked'
-    };
-    const actionLabelMap: Record<string, string> = {
-      approved: 'Benchmark disetujui',
-      rejected: 'Benchmark ditolak',
-      revoked: 'Benchmark dicabut'
-    };
+  const effectiveAction: BenchmarkAuditLog['action'] = actionOverride || status;
+  const actionLabelMap: Record<string, string> = {
+    approved: 'Benchmark disetujui',
+    rejected: 'Benchmark ditolak',
+    revoked: 'Benchmark dicabut',
+    reactivated: 'Benchmark diaktifkan kembali'
+  };
 
+  try {
     await addBenchmarkAuditLog({
       requester_id: updatedReq.requester_id,
       requester_name: updatedReq.requester_name,
       target_id: updatedReq.target_id,
       target_name: updatedReq.target_name,
-      action: actionMap[status] || 'approved',
-      action_label: actionLabelMap[status] || `Status diubah menjadi ${status}`,
+      action: effectiveAction,
+      action_label: actionLabelMap[effectiveAction] || `Status diubah menjadi ${status}`,
       performed_by: decidedBy,
       notes: notes || `Keputusan status benchmark: ${status}`
     });
+  } catch (logErr) {
+    console.warn("Failed recording benchmark status audit log:", logErr);
+  }
 
-    if (updatedReq.requester_email) {
-      const statusLabel = status === 'approved' ? 'Disetujui' : status === 'rejected' ? 'Ditolak' : 'Dicabut';
-      await sendBenchmarkEmailNotification(
-        updatedReq.requester_email,
-        `Keputusan Permintaan Benchmark Data dari ${updatedReq.target_name}`,
-        `Permintaan benchmark data Anda kepada Rumah Sakit ${updatedReq.target_name} telah ${statusLabel.toUpperCase()} oleh ${decidedBy}.${notes ? ` Catatan: ${notes}` : ''}`
-      );
-    }
+  if (updatedReq.requester_email) {
+    const statusLabel = actionOverride === 'reactivated'
+      ? 'Diaktifkan Kembali'
+      : status === 'approved'
+        ? 'Disetujui'
+        : status === 'rejected'
+          ? 'Ditolak'
+          : 'Dicabut';
+    await sendBenchmarkEmailNotification(
+      updatedReq.requester_email,
+      `Keputusan Permintaan Benchmark Data dari ${updatedReq.target_name}`,
+      `Yth. Pimpinan / Penanggung Jawab ${updatedReq.requester_name},\n\nPermintaan benchmark data Anda kepada ${updatedReq.target_name} telah ${statusLabel.toUpperCase()} oleh ${decidedBy}.${notes ? `\nCatatan: ${notes}` : ''}\n\nSilakan masuk ke aplikasi untuk melihat detail perbandingan data budaya keselamatan pasien.`
+    );
   }
 
   return updatedReq;
 }
 
-export async function deleteBenchmarkRequest(requestId: string): Promise<void> {
-  const currentRequests = await getBenchmarkRequests();
+export async function deleteBenchmarkRequest(requestId: string, performedBy?: string): Promise<void> {
+  const currentRequests = await getRawBenchmarkRequestsInternal();
   const targetReq = currentRequests.find(r => r.id === requestId);
   const filtered = currentRequests.filter(r => r.id !== requestId);
 
   const supabase = getSupabaseClient();
   if (supabase) {
+    let tableDeleted = false;
     try {
       const { error } = await supabase
         .from('benchmark_requests')
         .delete()
         .eq('id', requestId);
-
-      if (error && (error.code === '42P01' || error.message?.includes('does not exist'))) {
-        await supabase.from('ahrq_surveys').upsert({
-          id: 'MASTER_BENCHMARK_REQUESTS',
-          nama_rs: '_MASTER_CONFIG_',
-          unit_kerja: 'BENCHMARK_REQUESTS',
-          jumlah_responden: filtered.length,
-          tanggal_input: new Date().toISOString(),
-          dimensi_scores: { requests: filtered }
-        });
-      }
+      if (!error) tableDeleted = true;
     } catch (e) {
-      console.warn("Failed deleting benchmark_request in Supabase:", e);
+      console.warn("Failed deleting benchmark_request from table:", e);
+    }
+
+    try {
+      const masterRead = await readMasterBenchmarkRequests(supabase);
+      if (masterRead.ok && masterRead.requests.some(r => r.id === requestId)) {
+        const remainingMaster = masterRead.requests.filter(r => r.id !== requestId);
+        const masterWrite = await writeMasterBenchmarkRequests(supabase, remainingMaster);
+        if (!masterWrite.ok && !tableDeleted) {
+          throw new Error(`Gagal menghapus riwayat benchmark di database Supabase: ${masterWrite.error?.message}`);
+        }
+      }
+    } catch (e: any) {
+      if (!tableDeleted) {
+        throw e;
+      }
+      console.warn("Failed cleaning MASTER_BENCHMARK_REQUESTS:", e);
     }
   }
 
@@ -2723,16 +3058,20 @@ export async function deleteBenchmarkRequest(requestId: string): Promise<void> {
   }
 
   if (targetReq) {
-    await addBenchmarkAuditLog({
-      requester_id: targetReq.requester_id,
-      requester_name: targetReq.requester_name,
-      target_id: targetReq.target_id,
-      target_name: targetReq.target_name,
-      action: 'revoked',
-      action_label: 'Riwayat Permintaan Benchmark dihapus',
-      performed_by: 'Sistem / Admin',
-      notes: 'Catatan riwayat benchmark telah dihapus dari sistem'
-    });
+    try {
+      await addBenchmarkAuditLog({
+        requester_id: targetReq.requester_id,
+        requester_name: targetReq.requester_name,
+        target_id: targetReq.target_id,
+        target_name: targetReq.target_name,
+        action: 'revoked',
+        action_label: 'Riwayat Permintaan Benchmark dihapus',
+        performed_by: performedBy || 'Rumah Sakit',
+        notes: 'Catatan riwayat benchmark telah dihapus dari sistem'
+      });
+    } catch (logErr) {
+      console.warn("Failed recording delete benchmark audit log:", logErr);
+    }
   }
 }
 
@@ -3201,7 +3540,12 @@ export async function savePengesahanConfig(hospitalIdOrUsername: string, config:
 }
 
 export async function sendBenchmarkEmailNotification(to: string, subject: string, body: string): Promise<void> {
-  console.log(`[EMAIL NOTIFICATION] To: ${to} | Subject: ${subject} | Body: ${body}`);
+  if (!to || !to.includes('@')) return;
+  try {
+    await sendSystemEmail(to.trim(), subject, body, 'notification');
+  } catch (e) {
+    console.warn(`[BENCHMARK EMAIL NOTIFICATION] Gagal mengirim email ke ${to}:`, e);
+  }
 }
 
 function extractAccountEmail(account: any): string {

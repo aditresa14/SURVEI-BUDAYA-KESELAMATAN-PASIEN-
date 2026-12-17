@@ -23,7 +23,8 @@ import {
   Activity,
   User,
   ShieldAlert,
-  Play
+  Play,
+  RefreshCw
 } from 'lucide-react';
 import { 
   BenchmarkRequest, 
@@ -31,19 +32,21 @@ import {
   updateBenchmarkRequestStatus, 
   deleteBenchmarkRequest,
   getBenchmarkAuditLogs,
-  addBenchmarkAuditLog 
+  matchesBenchmarkParty
 } from '../lib/db';
 
 interface PersetujuanBenchmarkTabProps {
   currentHospitalId: string;
+  currentHospitalUsername?: string;
   currentHospitalName: string;
   currentHospitalEmail?: string;
   requests: BenchmarkRequest[];
-  onRefresh: (newData?: BenchmarkRequest[]) => void;
+  onRefresh: (newData?: BenchmarkRequest[], shouldRevalidate?: boolean) => void | Promise<any>;
 }
 
 export default function PersetujuanBenchmarkTab({
   currentHospitalId,
+  currentHospitalUsername,
   currentHospitalName,
   currentHospitalEmail,
   requests = [],
@@ -54,8 +57,14 @@ export default function PersetujuanBenchmarkTab({
   const [selectedRequestForDetail, setSelectedRequestForDetail] = useState<BenchmarkRequest | null>(null);
   const [actionNotes, setActionNotes] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [auditLogs, setAuditLogs] = useState<BenchmarkAuditLog[]>([]);
+
+  const myIdentifiers = useMemo(
+    () => [currentHospitalId, currentHospitalUsername, currentHospitalName],
+    [currentHospitalId, currentHospitalUsername, currentHospitalName]
+  );
 
   // Custom states for Glassmorphism 2.0 confirmation popups
   const [revokeTarget, setRevokeTarget] = useState<BenchmarkRequest | null>(null);
@@ -67,31 +76,47 @@ export default function PersetujuanBenchmarkTab({
     setTimeout(() => setNotification(null), 4000);
   };
 
-  // Load audit logs on mount & subtab change
+  // Load audit logs on mount, subtab change, & request changes
   const loadAuditLogs = useCallback(async () => {
     if (currentHospitalId === 'admin') {
       setAuditLogs([]);
       return;
     }
-    const logs = await getBenchmarkAuditLogs(currentHospitalId || currentHospitalName);
+    const logs = await getBenchmarkAuditLogs(
+      currentHospitalId || currentHospitalUsername || currentHospitalName,
+      myIdentifiers
+    );
     setAuditLogs(logs);
-  }, [currentHospitalId, currentHospitalName]);
+  }, [currentHospitalId, currentHospitalUsername, currentHospitalName, myIdentifiers]);
 
   useEffect(() => {
     loadAuditLogs();
-  }, [loadAuditLogs, activeSubTab]);
+  }, [loadAuditLogs, activeSubTab, requests.length]);
+
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await Promise.all([
+        Promise.resolve(onRefresh()),
+        loadAuditLogs()
+      ]);
+      showNotification('Data persetujuan benchmark berhasil disinkronkan.', 'success');
+    } catch {
+      showNotification('Gagal menyinkronkan data benchmark.', 'error');
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   // Check if current logged-in hospital is the target (not requester) of the benchmark request
   const isTargetOfReq = useCallback((req: BenchmarkRequest) => {
     if (currentHospitalId === 'admin') return false;
     
-    const matchesTarget = req.target_id === currentHospitalId || 
-                          req.target_name.toLowerCase() === currentHospitalName.toLowerCase();
-    const isRequester = req.requester_id === currentHospitalId || 
-                        req.requester_name.toLowerCase() === currentHospitalName.toLowerCase();
+    const matchesTarget = matchesBenchmarkParty(req.target_id, req.target_name, myIdentifiers);
+    const isRequester = matchesBenchmarkParty(req.requester_id, req.requester_name, myIdentifiers);
     
     return matchesTarget && !isRequester;
-  }, [currentHospitalId, currentHospitalName]);
+  }, [currentHospitalId, myIdentifiers]);
 
   // Filter incoming requests (where current hospital is target_id or target_name)
   const incomingRequests = useMemo(() => {
@@ -106,10 +131,9 @@ export default function PersetujuanBenchmarkTab({
   const historyRequests = useMemo(() => {
     if (currentHospitalId === 'admin') return [];
     return requests.filter(r => {
-      const isRelated = r.requester_id === currentHospitalId || 
-                        r.target_id === currentHospitalId ||
-                        r.requester_name.toLowerCase() === currentHospitalName.toLowerCase() ||
-                        r.target_name.toLowerCase() === currentHospitalName.toLowerCase();
+      const isRelated =
+        matchesBenchmarkParty(r.requester_id, r.requester_name, myIdentifiers) ||
+        matchesBenchmarkParty(r.target_id, r.target_name, myIdentifiers);
       if (!isRelated) return false;
 
       const matchesSearch = r.requester_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -117,15 +141,14 @@ export default function PersetujuanBenchmarkTab({
                             (r.notes && r.notes.toLowerCase().includes(searchQuery.toLowerCase()));
       return matchesSearch;
     });
-  }, [requests, searchQuery, currentHospitalId, currentHospitalName]);
+  }, [requests, searchQuery, currentHospitalId, myIdentifiers]);
 
   const filteredAuditLogs = useMemo(() => {
     if (currentHospitalId === 'admin') return [];
     return auditLogs.filter(l => {
-      const isRelated = l.requester_id === currentHospitalId || 
-                        l.target_id === currentHospitalId ||
-                        l.requester_name.toLowerCase() === currentHospitalName.toLowerCase() ||
-                        l.target_name.toLowerCase() === currentHospitalName.toLowerCase();
+      const isRelated =
+        matchesBenchmarkParty(l.requester_id, l.requester_name, myIdentifiers) ||
+        matchesBenchmarkParty(l.target_id, l.target_name, myIdentifiers);
       if (!isRelated) return false;
 
       return l.requester_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -133,7 +156,7 @@ export default function PersetujuanBenchmarkTab({
         l.action_label.toLowerCase().includes(searchQuery.toLowerCase()) ||
         l.performed_by.toLowerCase().includes(searchQuery.toLowerCase());
     });
-  }, [auditLogs, searchQuery, currentHospitalId, currentHospitalName]);
+  }, [auditLogs, searchQuery, currentHospitalId, myIdentifiers]);
 
   const handleApprove = async (req: BenchmarkRequest) => {
     setIsProcessing(true);
@@ -149,12 +172,13 @@ export default function PersetujuanBenchmarkTab({
       };
       
       const nextRequests = requests.map(r => r.id === req.id ? updatedReq : r);
-      onRefresh(nextRequests); // Optimistic UI update!
+      onRefresh(nextRequests, false); // Optimistic UI update without stale revalidate race!
 
       await updateBenchmarkRequestStatus(req.id, 'approved', currentHospitalName, actionNotes || 'Disetujui untuk perbandingan data benchmark');
       showNotification(`Permintaan benchmark dari ${req.requester_name} berhasil DISETUJUI.`, 'success');
       setSelectedRequestForDetail(null);
       setActionNotes('');
+      onRefresh();
       loadAuditLogs();
     } catch (err) {
       console.error(err);
@@ -179,12 +203,13 @@ export default function PersetujuanBenchmarkTab({
       };
       
       const nextRequests = requests.map(r => r.id === req.id ? updatedReq : r);
-      onRefresh(nextRequests); // Optimistic UI update!
+      onRefresh(nextRequests, false); // Optimistic UI update without stale revalidate race!
 
       await updateBenchmarkRequestStatus(req.id, 'rejected', currentHospitalName, actionNotes || 'Ditolak oleh rumah sakit tujuan');
       showNotification(`Permintaan benchmark dari ${req.requester_name} DITOLAK.`, 'success');
       setSelectedRequestForDetail(null);
       setActionNotes('');
+      onRefresh();
       loadAuditLogs();
     } catch (err) {
       console.error(err);
@@ -210,11 +235,12 @@ export default function PersetujuanBenchmarkTab({
       };
       
       const nextRequests = requests.map(r => r.id === revokeTarget.id ? updatedReq : r);
-      onRefresh(nextRequests); // Optimistic UI update!
+      onRefresh(nextRequests, false); // Optimistic UI update without stale revalidate race!
 
       await updateBenchmarkRequestStatus(revokeTarget.id, 'revoked', currentHospitalName, 'Persetujuan dicabut oleh rumah sakit tujuan');
       showNotification(`Persetujuan benchmark untuk ${revokeTarget.requester_name} telah DICABUT.`, 'success');
       setRevokeTarget(null);
+      onRefresh();
       loadAuditLogs();
     } catch (err) {
       console.error(err);
@@ -240,23 +266,19 @@ export default function PersetujuanBenchmarkTab({
       };
       
       const nextRequests = requests.map(r => r.id === reactivateTarget.id ? updatedReq : r);
-      onRefresh(nextRequests); // Optimistic UI update!
+      onRefresh(nextRequests, false); // Optimistic UI update without stale revalidate race!
 
-      await updateBenchmarkRequestStatus(reactivateTarget.id, 'approved', currentHospitalName, 'Akses diaktifkan kembali oleh rumah sakit tujuan');
-      
-      await addBenchmarkAuditLog({
-        requester_id: reactivateTarget.requester_id,
-        requester_name: reactivateTarget.requester_name,
-        target_id: reactivateTarget.target_id,
-        target_name: reactivateTarget.target_name,
-        action: 'reactivated',
-        action_label: 'Benchmark diaktifkan kembali',
-        performed_by: currentHospitalName,
-        notes: 'Akses benchmark diaktifkan kembali secara realtime'
-      });
+      await updateBenchmarkRequestStatus(
+        reactivateTarget.id,
+        'approved',
+        currentHospitalName,
+        'Akses diaktifkan kembali oleh rumah sakit tujuan',
+        'reactivated'
+      );
 
       showNotification(`Akses benchmark untuk ${reactivateTarget.requester_name} berhasil DIAKTIFKAN KEMBALI.`, 'success');
       setReactivateTarget(null);
+      onRefresh();
       loadAuditLogs();
     } catch (err) {
       console.error(err);
@@ -272,11 +294,12 @@ export default function PersetujuanBenchmarkTab({
     setIsProcessing(true);
     try {
       const nextRequests = requests.filter(r => r.id !== deleteTargetId);
-      onRefresh(nextRequests); // Optimistic UI update!
+      onRefresh(nextRequests, false); // Optimistic UI update without stale revalidate race!
 
-      await deleteBenchmarkRequest(deleteTargetId);
+      await deleteBenchmarkRequest(deleteTargetId, currentHospitalName);
       showNotification('Riwayat berhasil dihapus.', 'success');
       setDeleteTargetId(null);
+      onRefresh();
       loadAuditLogs();
     } catch (err) {
       console.error(err);
@@ -408,19 +431,31 @@ export default function PersetujuanBenchmarkTab({
           </button>
         </div>
 
-        {/* Search filter for history & audit */}
-        {(activeSubTab === 'history' || activeSubTab === 'audit') && (
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Cari rumah sakit / aktivitas..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none transition-all font-sans"
-            />
-          </div>
-        )}
+        {/* Right toolbar: Search filter & Manual Refresh */}
+        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          {(activeSubTab === 'history' || activeSubTab === 'audit') && (
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Cari rumah sakit / aktivitas..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-4 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none transition-all font-sans"
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            title="Sinkronkan ulang permintaan benchmark terbaru"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-600' : 'text-slate-600'}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Content Area */}
@@ -502,16 +537,18 @@ export default function PersetujuanBenchmarkTab({
                           </button>
 
                           <button
+                            disabled={isProcessing}
                             onClick={() => handleApprove(req)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <Check className="w-3.5 h-3.5" />
                             Setujui
                           </button>
 
                           <button
+                            disabled={isProcessing}
                             onClick={() => handleReject(req)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] shadow-sm transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] shadow-sm transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <X className="w-3.5 h-3.5" />
                             Tolak

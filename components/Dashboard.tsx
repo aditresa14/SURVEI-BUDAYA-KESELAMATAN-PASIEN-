@@ -42,6 +42,8 @@ import {
   getHospitalAccounts, 
   deleteSurvey, 
   getBenchmarkRequests, 
+  BenchmarkRequest,
+  matchesBenchmarkParty,
   isSurveyResponse,
   invalidateSurveysCache,
   invalidateHospitalAccountsCache,
@@ -155,6 +157,19 @@ export default function Dashboard({
     }
   );
 
+  // SWR for benchmark requests (disabled for Admin Utama to respect data privacy)
+  const { data: benchmarkRequests = [], mutate: mutateBenchmarkRequests } = useSWR(
+    role === 'admin' ? null : ['ahrq_benchmark_requests', hospitalId || identifier, identifier, namaRs],
+    () => getBenchmarkRequests(hospitalId || identifier, [hospitalId, identifier, namaRs]),
+    {
+      revalidateOnFocus: true,
+      revalidateIfStale: true,
+      revalidateOnReconnect: true,
+      refreshInterval: 10000,
+      dedupingInterval: 3000
+    }
+  );
+
   // Supabase Real-time listener: instantly triggers mutate when database changes
   useEffect(() => {
     const supabase = getSupabaseClient();
@@ -166,7 +181,14 @@ export default function Dashboard({
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'ahrq_surveys' },
-          () => {
+          (payload: any) => {
+            const changedId = String(payload?.new?.id || payload?.old?.id || '');
+            if (changedId === 'MASTER_BENCHMARK_REQUESTS' || changedId === 'MASTER_BENCHMARK_AUDIT_LOGS') {
+              if (role !== 'admin') {
+                mutateBenchmarkRequests();
+              }
+              return;
+            }
             invalidateSurveysCache();
             mutate();
           }
@@ -179,6 +201,15 @@ export default function Dashboard({
             mutateAccounts();
           }
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'benchmark_requests' },
+          () => {
+            if (role !== 'admin') {
+              mutateBenchmarkRequests();
+            }
+          }
+        )
         .subscribe();
 
       return () => {
@@ -187,32 +218,45 @@ export default function Dashboard({
     } catch (e) {
       console.warn("Realtime channel subscription error:", e);
     }
-  }, [mutate, mutateAccounts]);
-
-  // SWR for benchmark requests (disabled for Admin Utama to respect data privacy)
-  const { data: benchmarkRequests = [], mutate: mutateBenchmarkRequests } = useSWR(
-    role === 'admin' ? null : ['ahrq_benchmark_requests', hospitalId || identifier],
-    () => getBenchmarkRequests(hospitalId || identifier),
-    {
-      revalidateOnFocus: true,
-      revalidateIfStale: true,
-      revalidateOnReconnect: true,
-      refreshInterval: 15000,
-      dedupingInterval: 5000
-    }
-  );
+  }, [mutate, mutateAccounts, mutateBenchmarkRequests, role]);
 
   // Benchmark notification badge: ONLY target hospital receives notification!
-  const pendingBenchmarkCount = useMemo(() => {
-    if (role === 'admin' || identifier === 'admin') return 0;
-    return benchmarkRequests.filter(r => {
-      const isTarget = r.target_id === (hospitalId || identifier) || 
-                       r.target_name?.toLowerCase() === namaRs?.toLowerCase();
-      const isRequester = r.requester_id === (hospitalId || identifier) ||
-                          r.requester_name?.toLowerCase() === namaRs?.toLowerCase();
+  const pendingIncomingBenchmarkRequests = useMemo(() => {
+    if (role === 'admin' || identifier === 'admin') return [];
+    const myIds = [hospitalId, identifier, namaRs];
+    return benchmarkRequests.filter((r: BenchmarkRequest) => {
+      const isTarget = matchesBenchmarkParty(r.target_id, r.target_name, myIds);
+      const isRequester = matchesBenchmarkParty(r.requester_id, r.requester_name, myIds);
       return isTarget && !isRequester && r.status === 'pending';
-    }).length;
+    });
   }, [role, benchmarkRequests, hospitalId, identifier, namaRs]);
+
+  const pendingBenchmarkCount = pendingIncomingBenchmarkRequests.length;
+
+  // Show realtime toast notification when a new incoming benchmark request arrives
+  const knownPendingBenchmarkIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (role === 'admin' || identifier === 'admin') {
+      knownPendingBenchmarkIdsRef.current = null;
+      return;
+    }
+    const currentIds = new Set<string>(pendingIncomingBenchmarkRequests.map((r: BenchmarkRequest) => r.id));
+    if (knownPendingBenchmarkIdsRef.current === null) {
+      knownPendingBenchmarkIdsRef.current = currentIds;
+      return;
+    }
+    const newlyArrived = pendingIncomingBenchmarkRequests.filter(
+      (r: BenchmarkRequest) => !knownPendingBenchmarkIdsRef.current!.has(r.id)
+    );
+    if (newlyArrived.length > 0) {
+      const latest = newlyArrived[0];
+      setNotification({
+        text: `Permintaan benchmark baru dari ${latest.requester_name}! Buka menu Persetujuan Benchmark Data.`,
+        type: 'success'
+      });
+    }
+    knownPendingBenchmarkIdsRef.current = currentIds;
+  }, [role, identifier, pendingIncomingBenchmarkRequests]);
 
   // Security guard: Admin Utama must never land on persetujuan-benchmark
   useEffect(() => {
@@ -523,7 +567,8 @@ export default function Dashboard({
       label: 'Persetujuan Benchmark Data', 
       mobileLabel: 'Benchmark', 
       icon: ShieldCheck, 
-      badge: pendingBenchmarkCount 
+      badge: pendingBenchmarkCount,
+      badgeColor: 'bg-red-500 text-white'
     }] : []),
     ...(role === 'admin' ? [{
       id: 'persetujuan',
@@ -811,6 +856,32 @@ export default function Dashboard({
               </div>
             )}
 
+            {/* Quick alert for RS about incoming pending benchmark requests */}
+            {role !== 'admin' && pendingBenchmarkCount > 0 && (
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-sm">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-amber-500/10 text-amber-600 rounded-xl border border-amber-200">
+                    <Clock className="w-5 h-5 animate-pulse" />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-sm text-slate-800">Permintaan Benchmark Data Menunggu Persetujuan</h4>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Terdapat <strong className="text-amber-600">{pendingBenchmarkCount} permintaan benchmark</strong> masuk
+                      {pendingIncomingBenchmarkRequests[0]?.requester_name
+                        ? ` (terbaru dari ${pendingIncomingBenchmarkRequests[0].requester_name})`
+                        : ''} yang menunggu persetujuan Anda.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setActiveTab('persetujuan-benchmark')}
+                  className="px-4 py-2 bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white text-xs font-bold rounded-xl transition-all transform-gpu cursor-pointer shadow-sm flex items-center gap-1.5 shrink-0"
+                >
+                  Buka Persetujuan Benchmark <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Stats Summary Widgets */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8 lg:gap-10 px-4 md:px-0">
               
@@ -996,9 +1067,15 @@ export default function Dashboard({
         {activeTab === 'persetujuan-benchmark' && role !== 'admin' && (
           <PersetujuanBenchmarkTab 
             currentHospitalId={hospitalId || identifier}
+            currentHospitalUsername={identifier}
             currentHospitalName={namaRs}
             requests={benchmarkRequests}
-            onRefresh={mutateBenchmarkRequests}
+            onRefresh={(nextData?: BenchmarkRequest[], shouldRevalidate?: boolean) => {
+              if (nextData !== undefined) {
+                return mutateBenchmarkRequests(nextData, { revalidate: shouldRevalidate ?? false });
+              }
+              return mutateBenchmarkRequests();
+            }}
           />
         )}
 
